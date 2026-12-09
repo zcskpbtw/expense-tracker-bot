@@ -4,6 +4,7 @@ from aiogram.fsm.context import FSMContext
 
 from database import get_expenses_for_chart
 from charts import create_pie_chart
+from keyboards import keyboard_start
 
 
 router = Router(name='chart')
@@ -17,7 +18,8 @@ async def send_chart(message: Message, state: FSMContext):
     data = get_expenses_for_chart(message.from_user.id)
 
     if not data:
-        await message.answer('У вас пока нет трат для построения графика.')
+        await message.answer('У вас пока нет трат для построения графика.',
+                             reply_markup=keyboard_start())
         return
 
     loading_msg = await message.answer('⏳ Строю график...')
@@ -30,9 +32,11 @@ async def send_chart(message: Message, state: FSMContext):
 
         await message.answer_photo(
             photo=photo,
-            caption="📊 Ваши траты по категориям"
+            caption="📊 Ваши траты по категориям",
+            reply_markup=keyboard_start(),
         )
 
         await loading_msg.delete()
     else:
-        await loading_msg.edit_text('Не удалось построить график.')
+        await loading_msg.edit_text('Не удалось построить график.',
+                                    reply_markup=keyboard_start())

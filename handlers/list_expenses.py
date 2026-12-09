@@ -27,4 +27,4 @@ async def get_expenses(message: Message, state: FSMContext):
 
     text = f'Ваши последние добавленные траты ({len(expenses)}):\n' + text
 
-    await message.answer(text)
+    await message.answer(text, reply_markup=keyboard_start())

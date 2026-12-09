@@ -1,15 +1,41 @@
+import os
 import sqlite3
 from contextlib import contextmanager
+from pathlib import Path
 
-DB_NAME  = 'expenses.db'
+# Абсолютный путь к файлу БД. Раньше здесь был относительный 'expenses.db',
+# поэтому запуск из другого каталога (systemd, планировщик, чужой cwd) создавал
+# пустую базу рядом с процессом — «все траты исчезли». Путь можно переопределить
+# через DB_PATH, иначе берём файл рядом с этим модулем.
+BASE_DIR = Path(__file__).resolve().parent
+DB_NAME = Path(os.getenv('DB_PATH') or BASE_DIR / 'expenses.db').resolve()
+
+# Лимит категорий на пользователя: правило одно для БД и для клавиатуры.
+MAX_CATEGORIES = 9
+
+# Сколько ждать освобождения блокировки, прежде чем отдать «database is locked».
+BUSY_TIMEOUT_MS = 5000
+
 
 @contextmanager
 def _get_cursor():
-    con = sqlite3.connect(DB_NAME)
+    """
+    Открывает соединение, коммитит при успехе и откатывает при ошибке.
+
+    busy_timeout обязателен: без него параллельная запись сразу падает с
+    «database is locked» вместо короткого ожидания.
+    """
+    con = sqlite3.connect(DB_NAME, timeout=BUSY_TIMEOUT_MS / 1000)
     cur = con.cursor()
-    cur.execute("PRAGMA foreign_keys = ON;")
+    cur.execute('PRAGMA foreign_keys = ON;')
+    cur.execute(f'PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};')
 
     try:
+        # IMMEDIATE берёт блокировку записи сразу: проверки и INSERT не
+        # перемешиваются с параллельной записью. Открываем здесь, на свежем
+        # соединении, — внутри запроса SQLite ответит «transaction within a
+        # transaction», потому что чтение уже открыло транзакцию.
+        cur.execute('BEGIN IMMEDIATE')
         yield cur
         con.commit()
     except Exception:
@@ -19,22 +45,25 @@ def _get_cursor():
         con.close()
 
 def _get_or_create_user(cur, telegram_id):
+    """
+    Возвращает внутренний id пользователя, создавая запись при первом визите.
+
+    Вставка идёт через ON CONFLICT DO NOTHING: два одновременных апдейта от
+    нового пользователя не должны ломать UNIQUE(telegram_id) исключением.
+    """
+    cur.execute('''
+                        INSERT INTO users (telegram_id)
+                        VALUES (?)
+                        ON CONFLICT (telegram_id) DO NOTHING
+            ''', (telegram_id,))
 
     cur.execute('''
-                        SELECT id 
-                        FROM users 
+                        SELECT id
+                        FROM users
                         WHERE telegram_id = ?
             ''', (telegram_id,))
 
-    user_row = cur.fetchone()
-    if user_row is None:
-        cur.execute('''
-                            INSERT INTO users (telegram_id) 
-                            VALUES (?)
-                ''', (telegram_id,))
-        return cur.lastrowid
-    else:
-        return user_row[0]
+    return cur.fetchone()[0]
 
 
 ## add .bd
@@ -89,29 +118,56 @@ def init_db():
         UNIQUE(user_id, category_id)
                    );''')
 
+        _migrate_schema(cur)
+
+
+def _migrate_schema(cur) -> None:
+    """
+    Доводит уже существующую БД до актуальной схемы.
+
+    CREATE TABLE IF NOT EXISTS не меняет готовую таблицу, поэтому старый файл
+    без UNIQUE(user_id, name) остался бы с возможностью плодить дубли
+    категорий. Здесь сначала схлопываем существующие дубли, потом создаём
+    уникальный индекс — на подготовленных данных он не упадёт.
+    """
+    # 1. Схлопываем дубликаты: траты перевешиваем на самую раннюю категорию.
+    cur.execute('''
+        UPDATE expenses
+        SET category_id = (
+            SELECT MIN(c2.id) FROM categories c2
+            WHERE c2.user_id = (
+                SELECT c1.user_id FROM categories c1 WHERE c1.id = expenses.category_id
+            )
+            AND c2.name = (
+                SELECT c1.name FROM categories c1 WHERE c1.id = expenses.category_id
+            )
+        )
+        WHERE category_id NOT IN (
+            SELECT MIN(id) FROM categories GROUP BY user_id, name
+        )
+    ''')
+    cur.execute('''
+        DELETE FROM categories
+        WHERE id NOT IN (SELECT MIN(id) FROM categories GROUP BY user_id, name)
+    ''')
+
+    # 2. Теперь уникальность можно зафиксировать на уровне схемы.
+    cur.execute('''
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_user_name
+        ON categories (user_id, name)
+    ''')
+
+    # 3. Индексы под фактические запросы: выборки по пользователю и дате.
+    cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_user ON expenses (user_id)')
+    cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category_id)')
+    cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_user_date ON expenses (user_id, date)')
+
 
 ## add
 def add_expense(telegram_id, date, category_name, amount):
     with _get_cursor() as cur:
         user_id_db = _get_or_create_user(cur, telegram_id)
-
-        cur.execute('''
-                        SELECT id 
-                        FROM categories 
-                        WHERE user_id = ? 
-                        AND name = ?
-        ''', (user_id_db, category_name))
-
-        cat_row = cur.fetchone()
-        if cat_row is None:
-            cur.execute('''
-                            INSERT INTO categories (user_id, 
-                                                    name) 
-                            VALUES (?,?)
-            ''', (user_id_db,category_name))
-            category_id_db = cur.lastrowid
-        else:
-            category_id_db = cat_row[0]
+        category_id_db = _get_or_create_category(cur, user_id_db, category_name)
 
         cur.execute('''
                         INSERT INTO expenses (user_id, 
@@ -121,39 +177,64 @@ def add_expense(telegram_id, date, category_name, amount):
                         VALUES (?,?,?,?)
         ''', (user_id_db, category_id_db, date, amount))
 
+
+def _get_or_create_category(cur, user_id_db, name):
+    """
+    Возвращает id категории, создавая её при отсутствии.
+
+    Вставка через ON CONFLICT защищена уникальным индексом (user_id, name):
+    два параллельных апдейта не наплодят дубликатов, а один просто получит
+    существующую строку.
+    """
+    cur.execute('''
+                    INSERT INTO categories (user_id, name) 
+                    VALUES (?,?) 
+                    ON CONFLICT (user_id, name) DO NOTHING
+        ''', (user_id_db, name))
+
+    cur.execute('''
+                    SELECT id 
+                    FROM categories 
+                    WHERE user_id = ? 
+                    AND name = ?
+        ''', (user_id_db, name))
+
+    return cur.fetchone()[0]
+
 def add_user_category(telegram_id, name):
+    """
+    Добавляет категорию пользователю.
+
+    Проверки и вставка идут атомарно внутри одной транзакции: раньше между
+    SELECT COUNT и INSERT другой апдейт мог занять последний слот или создать
+    ту же категорию, и в базу попадали дубликаты сверх лимита.
+    Возвращает 'ok' | 'exists' | 'limit'.
+    """
     with _get_cursor() as cur:
         name = name.strip().capitalize()
 
         user_id_db = _get_or_create_user(cur, telegram_id)
 
+        # Транзакцию уже открыл _get_cursor() через BEGIN IMMEDIATE: блокировка
+        # записи взята до первого запроса, поэтому подсчёт лимита и вставку
+        # не может перемешать вторая транзакция.
         cur.execute('''
                         SELECT COUNT(*) 
                         FROM categories 
                         WHERE user_id = ?
             ''', (user_id_db,))
 
-        if cur.fetchone()[0] >= 9:
+        if cur.fetchone()[0] >= MAX_CATEGORIES:
             return 'limit'
-
-        cur.execute('''
-                        SELECT 1 
-                        FROM categories 
-                        WHERE user_id = ? 
-                        AND name = ?
-        ''', (user_id_db, name))
-
-        if cur.fetchone() is not None:
-            return 'exists'
 
         cur.execute('''
                         INSERT INTO categories (user_id, name) 
                         VALUES (?,?) 
+                        ON CONFLICT (user_id, name) DO NOTHING
             ''', (user_id_db, name))
 
-        res = 'ok'
-
-        return res
+        # rowcount == 0 значит, что строка уже была (сработал UNIQUE-индекс).
+        return 'ok' if cur.rowcount else 'exists'
 
 ## for keyboard
 def get_user_categories(telegram_id):

@@ -3,12 +3,16 @@ from aiogram.types import Message
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
-from datetime import date,datetime
+import logging
+import sqlite3
+from datetime import date, datetime
 
 from database import add_expense, get_user_categories, add_user_category, delete_category_expenses
 from keyboards import keyboard_add, keyboard_start, keyboard_return, keyboard_categories, keyboard_delete_categories, \
     keyboard_accept
-from utils import message_check, message_back
+from utils import AmountValidationError, message_back, message_check, parse_amount
+
+logger = logging.getLogger(__name__)
 
 router = Router(name='add')
 
@@ -104,7 +108,10 @@ async def save_new_category(message: Message, state: FSMContext) -> None:
         return
 
     if len(message.text) > 20:
-        await message.answer('Название категории больше 20 символов!')
+        # Остаёмся в waiting_new_category, поэтому возвращаем ту же клавиатуру
+        # с «Отменой», иначе пользователь теряет способ выйти из шага.
+        await message.answer('Название категории больше 20 символов!',
+                             reply_markup=keyboard_return())
         return
 
     res = add_user_category(message.from_user.id, message.text)
@@ -120,8 +127,11 @@ async def save_new_category(message: Message, state: FSMContext) -> None:
         await state.update_data(category=message.text.strip().capitalize())
         await state.set_state(AddExpense.waiting_expense)
     elif res == 'limit':
-        await state.clear()
-        await message.answer(f'Превышен лимит категорий!',
+        # Категории уже лимит: возвращаемся к их выбору, а не в пустое меню.
+        # clear() здесь ломал шаг: клавиатура категорий оставалась, но состояния
+        # для её кнопок уже не было, и любое нажатие уходило в fallback.
+        await state.set_state(AddExpense.waiting_category)
+        await message.answer('Превышен лимит категорий!',
                              reply_markup=keyboard_categories(categories))
         return
 
@@ -173,7 +183,13 @@ async def delete_category(message: Message, state: FSMContext) -> None:
 @router.message(AddExpense.waiting_confirm_delete)
 async def delete(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
-    cat_to_delete = data['accept']
+    cat_to_delete = data.get('accept')
+    if not cat_to_delete:
+        # Данные состояния потеряны (например, после рестарта) — начинаем заново.
+        await state.clear()
+        await message.answer('Не удалось восстановить категорию. Начните заново: /add',
+                             reply_markup=keyboard_start())
+        return
 
     if message_check(message.text) is True:
         await state.clear()
@@ -245,24 +261,35 @@ async def process_amount(message: Message, state: FSMContext) -> None:
                              reply_markup=keyboard_start())
         return
 
+    # Сумма проверяется одной функцией: границы (>0 и верхний предел) живут в utils.
     try:
-        amount = int(message.text)
-        if amount <= 0:
-            await message.answer('Трата должна быть больше 0!',
-                                 reply_markup=keyboard_return())
-            return
-    except ValueError:
-        await message.answer('Ошибка! Введите число!',
-                             reply_markup=keyboard_start())
+        amount = parse_amount(message.text)
+    except AmountValidationError as exc:
+        await message.answer(str(exc), reply_markup=keyboard_return())
         return
 
     data = await state.get_data()
-    add_expense(
-        telegram_id = message.from_user.id,
-        date = data['date'],
-        category_name = data['category'],
-        amount = amount
-    )
+    if 'date' not in data or 'category' not in data:
+        # Состояние есть, а данных нет (например, после рестарта бота) — начинаем заново.
+        await state.clear()
+        await message.answer('Не удалось восстановить данные траты. Начните заново: /add',
+                             reply_markup=keyboard_start())
+        return
+
+    try:
+        add_expense(
+            telegram_id=message.from_user.id,
+            date=data['date'],
+            category_name=data['category'],
+            amount=amount
+        )
+    except (sqlite3.Error, OverflowError):
+        # База недоступна или заблокирована: пользователю — понятный текст,
+        # в лог — стек, состояние не сбрасываем, чтобы можно было повторить ввод.
+        logger.exception('Не удалось сохранить трату user_id=%s', message.from_user.id)
+        await message.answer('Не получилось сохранить трату, попробуйте ещё раз позже.',
+                             reply_markup=keyboard_return())
+        return
 
     await state.clear()
     await message.answer(f"Трата {amount} руб. в категории {data['category']} успешно добавлена!",

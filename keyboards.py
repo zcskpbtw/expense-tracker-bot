@@ -15,14 +15,19 @@ def keyboard_add():
     )
     return keyboard
 
+# Кнопки главного меню. Один источник истины: по этому кортежу строится
+# клавиатура и проверяет MenuGuardMiddleware, поэтому список не разъедется.
+MAIN_MENU_BUTTONS: tuple[str, ...] = (
+    'Добавить трату',
+    'Статистика',
+    'График',
+    'Список трат',
+    'Удалить трату',
+)
+
+
 def keyboard_start():
-    kb = [
-        [types.KeyboardButton(text='Добавить трату')],
-        [types.KeyboardButton(text='Статистика')],
-        [types.KeyboardButton(text='График')],
-        [types.KeyboardButton(text='Список трат')],
-        [types.KeyboardButton(text='Удалить трату')]
-    ]
+    kb = [[types.KeyboardButton(text=label)] for label in MAIN_MENU_BUTTONS]
     keyboard = types.ReplyKeyboardMarkup(
         keyboard=kb,
         resize_keyboard=True,
