@@ -61,11 +61,19 @@ async def process_date(message: Message, state: FSMContext) -> None:
     else:
         msg = message.text.replace(' ','-')
         try:
-            valid_date = datetime.strptime(msg, '%Y-%m-%d')
-            await state.update_data(date=valid_date.strftime('%Y-%m-%d'))
+            parsed_date = datetime.strptime(msg, '%Y-%m-%d').date()
         except ValueError:
-            await message.answer('Введена некорректная дата',
-                                 reply_markup=keyboard_add())
+            await message.answer(
+                '❌ Некорректная дата. Используйте формат ГГГГ-ММ-ДД (например: 2026-03-19).',
+                reply_markup=keyboard_add()
+            )
+            return
+
+        if parsed_date > datetime.now().date():
+            await message.answer(
+                '❌ Нельзя указать дату из будущего. Введите сегодняшнюю или прошедшую дату:',
+                reply_markup=keyboard_add()
+            )
             return
 
     await message.answer('Введите категорию траты: ',

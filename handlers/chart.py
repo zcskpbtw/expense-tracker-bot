@@ -6,6 +6,8 @@ from database import get_expenses_for_chart
 from charts import create_pie_chart
 from keyboards import keyboard_start
 
+import asyncio
+
 
 router = Router(name='chart')
 
@@ -24,7 +26,7 @@ async def send_chart(message: Message, state: FSMContext):
 
     loading_msg = await message.answer('⏳ Строю график...')
 
-    chart_buffer = create_pie_chart(data)
+    chart_buffer = await asyncio.to_thread(create_pie_chart, data)
 
     if chart_buffer:
 
