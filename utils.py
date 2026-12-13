@@ -1,3 +1,5 @@
+from datetime import date, datetime
+
 """
 Вспомогательные функции для проверки пользовательского ввода.
 
@@ -38,6 +40,46 @@ def format_amount(value: float | int) -> str:
     if rounded.is_integer():
         return f"{int(rounded):,}".replace(",", " ")
     return f"{rounded:,.2f}".replace(",", " ")
+
+
+def parse_date(raw_text: str) -> date | None:
+    """
+    Парсит дату из строки в различных форматах.
+    Возвращает объект date или None, если формат не распознан или дата невалидна.
+    Поддерживаемые форматы:
+    - ДД.ММ.ГГГГ, ДД ММ ГГГГ, ДД-ММ-ГГГГ, ДД/ММ/ГГГГ
+    - ГГГГ-ММ-ДД, ГГГГ.ММ.ДД, ГГГГ/ММ/ДД, ГГГГ ММ ДД
+    - ДД.ММ, ДД ММ, ДД-ММ, ДД/ММ (год подставляется текущий)
+    """
+    if not raw_text or not raw_text.strip():
+        return None
+
+    # Очистка: удаление лишних пробелов и неразрывных пробелов
+    cleaned = raw_text.strip().replace('\u00a0', ' ')
+    # Сжатие множественных пробелов в один
+    while '  ' in cleaned:
+        cleaned = cleaned.replace('  ', ' ')
+
+    formats_to_try = [
+        # Полные форматы (день-месяц-год)
+        '%d.%m.%Y', '%d %m %Y', '%d-%m-%Y', '%d/%m/%Y',
+        # ISO-форматы (год-месяц-день)
+        '%Y-%m-%d', '%Y.%m.%d', '%Y/%m/%d', '%Y %m %d',
+        # Короткие форматы (день-месяц, без года)
+        '%d.%m', '%d %m', '%d-%m', '%d/%m',
+    ]
+
+    for fmt in formats_to_try:
+        try:
+            parsed = datetime.strptime(cleaned, fmt)
+            # Если в формате нет года, подставляем текущий
+            if '%Y' not in fmt:
+                parsed = parsed.replace(year=date.today().year)
+            return parsed.date()
+        except ValueError:
+            continue
+
+    return None
 
 
 def message_check(text):
