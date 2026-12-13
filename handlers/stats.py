@@ -4,6 +4,7 @@ from aiogram.fsm.context import FSMContext
 
 from database import get_all_expenses, get_max_expense, get_avg_expenses, get_list_expenses
 from keyboards import keyboard_start
+from utils import format_amount
 
 
 router = Router(name='stats')
@@ -21,14 +22,14 @@ async def stats(message: Message, state: FSMContext):
     text = ''
 
     for amount, days in get_all_expenses(message.from_user.id):
-        text += f'Всего за период ({days}), было потрачено: {amount} руб.\n\n'
+        text += f'Всего за период ({days}), было потрачено: {format_amount(amount)} руб.\n\n'
 
     for date, category, amount in get_max_expense(message.from_user.id):
-        text += f'Максимальная трата \nДата: {date} | {category} - {amount} руб. \n\n'
+        text += f'Максимальная трата \nДата: {date} | {category} - {format_amount(amount)} руб. \n\n'
 
     for amounts, days in get_avg_expenses(message.from_user.id):
         try:
-            text += f'За эти дни в среднем было потрачено: {amounts/days} руб.'
+            text += f'За эти дни в среднем было потрачено: {format_amount(amounts/days)} руб.'
         except ZeroDivisionError:
             await message.answer('Нет трат!', reply_markup=keyboard_start())
             return

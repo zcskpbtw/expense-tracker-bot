@@ -26,6 +26,20 @@ class AmountValidationError(ValueError):
     """Сумма не прошла проверку; str(exc) можно сразу показать пользователю."""
 
 
+def format_amount(value: float | int) -> str:
+    """
+    Форматирует число для вывода пользователю.
+
+    - Округляет до 2 знаков после запятой.
+    - Убирает дробную часть, если она равна нулю (1500.0 -> '1 500').
+    - Разделяет тысячи пробелом (1500 -> '1 500').
+    """
+    rounded = round(float(value), 2)
+    if rounded.is_integer():
+        return f"{int(rounded):,}".replace(",", " ")
+    return f"{rounded:,.2f}".replace(",", " ")
+
+
 def message_check(text):
     if not text or not text.strip():
         return True

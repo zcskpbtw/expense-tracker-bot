@@ -7,7 +7,7 @@ import logging
 import sqlite3
 from datetime import date, datetime
 
-from database import add_expense, get_user_categories, add_user_category, delete_category_expenses
+from database import add_expense, get_user_categories, add_user_category, delete_category_expenses, MAX_CATEGORIES
 from keyboards import keyboard_add, keyboard_start, keyboard_return, keyboard_categories, keyboard_delete_categories, \
     keyboard_accept
 from utils import AmountValidationError, message_back, message_check, parse_amount
@@ -87,8 +87,8 @@ async def process_date(message: Message, state: FSMContext) -> None:
 async def process_add_category(message: Message, state: FSMContext) -> None:
     categories = get_user_categories(message.from_user.id)
 
-    if len(categories) >= 9:
-        await message.answer('Вы уже привысили лимит категорий!',
+    if len(categories) >= MAX_CATEGORIES:
+        await message.answer('Вы уже превысили лимит категорий!',
                              reply_markup=keyboard_categories(categories))
         return
 

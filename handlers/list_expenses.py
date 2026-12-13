@@ -4,6 +4,7 @@ from aiogram.types import Message
 
 from database import get_list_expenses
 from keyboards import keyboard_start
+from utils import format_amount
 
 
 router = Router(name='list')
@@ -16,14 +17,14 @@ async def get_expenses(message: Message, state: FSMContext):
 
     expenses = get_list_expenses(telegram_id=message.from_user.id)
     if not expenses:
-        await message.answer('У вас пока что не трат',
+        await message.answer('У вас пока что нет трат',
                              reply_markup=keyboard_start())
         return
 
     text = ''
 
     for cnt, (e_id, category, amount, date) in enumerate(expenses, start=1):
-        text += f"{cnt}. {category} -- {amount} | {date}\n"
+        text += f"{cnt}. {category} -- {format_amount(amount)} | {date}\n"
 
     text = f'Ваши последние добавленные траты ({len(expenses)}):\n' + text
 

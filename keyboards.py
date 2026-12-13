@@ -1,6 +1,7 @@
 from aiogram import types
 from aiogram.types import KeyboardButton
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
+from database import MAX_CATEGORIES
 
 
 def keyboard_add():
@@ -69,7 +70,7 @@ def keyboard_categories(categories: list[str]):
     btn1 = KeyboardButton(text='Добавить категорию')
     btn2 = KeyboardButton(text='Удалить категорию')
 
-    if len(categories) < 9:
+    if len(categories) < MAX_CATEGORIES:
         builder.row(btn1,btn2)
     else:
         builder.row(btn2)
