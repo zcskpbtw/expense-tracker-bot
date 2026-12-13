@@ -20,7 +20,7 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_REQUEST_TIMEOUT = 20
+DEFAULT_REQUEST_TIMEOUT = 5
 DEFAULT_API_BASE = "https://api.telegram.org"
 ALLOWED_SCHEMES = ("http://", "https://")
 
