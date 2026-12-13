@@ -340,27 +340,22 @@ def get_expenses_for_chart(telegram_id):
 
 
 ## list
-def get_list_expenses(telegram_id):
+def get_list_expenses(telegram_id: int) -> list[tuple]:
     with _get_cursor() as cur:
         cur.execute('''
-                        SELECT * FROM (
-                            SELECT e.id, 
-                            c.name,            
-                            e.amount, 
-                            e.date 
-                            FROM users u 
-                            JOIN categories c ON c.user_id = u.id 
-                            JOIN expenses e ON e.user_id = u.id 
-                            AND e.category_id = c.id
-                            WHERE u.telegram_id = ?
-                            ORDER BY e.id DESC
-                            LIMIT 10
-                        )
-                        ORDER BY id ASC;
-        ''',(telegram_id,))
-        res = cur.fetchall()
-
-        return res
+            SELECT id, name, amount, date
+            FROM (
+                SELECT e.id, c.name, e.amount, e.date
+                FROM expenses e
+                JOIN users u ON e.user_id = u.id
+                JOIN categories c ON e.category_id = c.id
+                WHERE u.telegram_id = ?
+                ORDER BY e.date DESC, e.id DESC
+                LIMIT 10
+            )
+            ORDER BY date ASC, id ASC;
+        ''', (telegram_id,))
+        return cur.fetchall()
 
 
 ## delete
