@@ -1,42 +1,97 @@
 from aiogram import Router, F
-from aiogram.types import Message
+from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 
-from database import get_all_expenses, get_max_expense, get_avg_expenses, get_list_expenses
-from keyboards import keyboard_start
+from database import get_detailed_stats
+from keyboards import keyboard_stats_period
 from utils import format_amount
 
-
 router = Router(name='stats')
+
+
+def _build_stats_text(stats: dict | None, period: str) -> str:
+    """
+    Формирует текст сообщения со статистикой.
+    """
+    period_titles = {
+        'today': '📊 <b>Статистика за сегодня:</b>',
+        'week': '📊 <b>Статистика за последние 7 дней:</b>',
+        'month': '📊 <b>Статистика за текущий месяц:</b>',
+        'all': '📊 <b>Статистика за всё время:</b>',
+    }
+
+    if not stats:
+        return f"{period_titles.get(period, '📊 <b>Статистика:</b>')}\n\nЗа этот период трат пока нет."
+
+    total = stats['total_amount']
+    count = stats['count']
+    avg_per_day = stats['avg_per_day']
+    max_amt, max_cat, max_date = stats['max_expense']
+    top_categories = stats['top_categories']
+    prev_total = stats['prev_total']
+
+    text = period_titles.get(period, '📊 <b>Статистика:</b>')
+    text += f"\n\n💰 Потрачено: <b>{format_amount(total)} руб.</b>"
+
+    if prev_total is not None and prev_total > 0:
+        diff_pct = round(((total - prev_total) / prev_total) * 100)
+        if diff_pct > 0:
+            text += f"\n📈 На <b>{diff_pct}% больше</b>, чем за прошлый период ({format_amount(prev_total)} руб.)"
+        elif diff_pct < 0:
+            text += f"\n📉 На <b>{abs(diff_pct)}% меньше</b>, чем за прошлый период ({format_amount(prev_total)} руб.)"
+        else:
+            text += f"\n➖ Столько же, сколько за прошлый период"
+
+    text += f"\n🧾 Количество трат: <b>{count}</b>"
+    text += f"\n📅 В среднем в день: <b>{format_amount(avg_per_day)} руб.</b>"
+    text += f"\n🔥 Максимальная трата: <b>{format_amount(max_amt)} руб.</b> — {max_cat} ({max_date})"
+
+    text += "\n\n🏆 <b>Топ категории:</b>"
+    for cat_name, cat_sum in top_categories:
+        pct = (cat_sum / total) * 100 if total > 0 else 0
+        bar_filled = max(1, round(pct / 12.5)) if cat_sum > 0 else 0  # 8 символов = 100%
+        bar = '▓' * bar_filled + '░' * (8 - bar_filled)
+        text += f"\n{cat_name} — {format_amount(cat_sum)} руб. ({pct:.1f}%) {bar}"
+
+    return text
+
 
 ## waiting command stats
 @router.message(F.text.in_({'/stats', 'Статистика'}))
 async def stats(message: Message, state: FSMContext):
-
     await state.clear()
 
-    if not get_list_expenses(message.from_user.id):
-        await message.answer('У вас пока что не трат', reply_markup=keyboard_start())
+    stats_data = get_detailed_stats(message.from_user.id, period='month')
+    text = _build_stats_text(stats_data, 'month')
+
+    await message.answer(
+        text,
+        reply_markup=keyboard_stats_period('month'),
+        parse_mode='HTML'
+    )
+
+
+## Inline buttons for period selection
+@router.callback_query(F.data.startswith('stats_period:'))
+async def stats_period(callback: CallbackQuery):
+    period = callback.data.split(':', 1)[1]
+
+    if period not in {'today', 'week', 'month', 'all'}:
+        await callback.answer('Некорректный период.', show_alert=True)
         return
 
-    text = ''
+    stats_data = get_detailed_stats(callback.from_user.id, period=period)
+    text = _build_stats_text(stats_data, period)
 
-    for amount, days in get_all_expenses(message.from_user.id):
-        text += f'Всего за период ({days}), было потрачено: {format_amount(amount)} руб.\n\n'
+    try:
+        await callback.message.edit_text(
+            text,
+            reply_markup=keyboard_stats_period(period),
+            parse_mode='HTML'
+        )
+    except Exception:
+        # Если сообщение не удалось отредактировать (например, оно слишком старое),
+        # просто игнорируем ошибку, чтобы не падать.
+        pass
 
-    for date, category, amount in get_max_expense(message.from_user.id):
-        text += f'Максимальная трата \nДата: {date} | {category} - {format_amount(amount)} руб. \n\n'
-
-    for amounts, days in get_avg_expenses(message.from_user.id):
-        try:
-            text += f'За эти дни в среднем было потрачено: {format_amount(amounts/days)} руб.'
-        except ZeroDivisionError:
-            await message.answer('Нет трат!', reply_markup=keyboard_start())
-            return
-
-    # Клавиатура возвращается всегда: в диалог пользователь мог попасть из меню,
-    # и без явного reply_markup он остался бы с кнопками несуществующего шага.
-    await message.answer(text, reply_markup=keyboard_start())
-
-
-
+    await callback.answer()
