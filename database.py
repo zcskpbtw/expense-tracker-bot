@@ -492,16 +492,18 @@ def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int = 10, 
 
 
 ## delete
-def delete_id_expense(exp_id,telegram_id):
+def delete_id_expense(telegram_id: int, expense_id: int) -> bool:
+    """
+    Удаляет трату пользователя по ID.
+    Возвращает True, если строка была удалена, иначе False.
+    """
     with _get_cursor() as cur:
         cur.execute('''
                         DELETE FROM expenses 
                         WHERE id = ? 
                         AND user_id = (SELECT id FROM users WHERE telegram_id = ?) 
-                        ''',(exp_id,telegram_id))
-        res = cur.rowcount
-
-        return res
+                        ''',(expense_id, telegram_id))
+        return cur.rowcount > 0
 
 def delete_category_expenses(telegram_id, category):
     with _get_cursor() as cur:
@@ -509,7 +511,7 @@ def delete_category_expenses(telegram_id, category):
                         DELETE FROM categories 
                         WHERE user_id = (SELECT id 
                                          FROM users 
-                                         WHERE telegram_id = ?) 
+                                         WHERE telegram_id =?) 
                         AND name =?
                             ''', (telegram_id, category))
         res = cur.rowcount

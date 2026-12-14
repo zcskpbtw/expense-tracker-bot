@@ -1,50 +1,120 @@
 from aiogram import Router, F, types
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-import asyncio
+from aiogram.exceptions import TelegramBadRequest
 
-from database import delete_id_expense, get_list_expenses
+from database import delete_id_expense, get_paginated_expenses
 from utils import format_amount
-from keyboards import keyboard_start
+from keyboards import keyboard_start, keyboard_delete_expenses
 
 router = Router(name='delete')
 
-## waiting command delete
-@router.message(F.text.in_({'/delete', 'Удалить трату'}))
-async def get_expenses(message: Message, state: FSMContext) -> None:
-    await state.clear()
 
-    expenses = get_list_expenses(telegram_id=message.from_user.id)
-    if not expenses:
-        await message.answer('У вас пока что нет трат', reply_markup=keyboard_start())
+async def _render_delete_view(telegram_id: int, page: int = 1) -> tuple[str, InlineKeyboardMarkup | None]:
+    """
+    Формирует текст и клавиатуру для экрана удаления трат.
+    Возвращает кортеж (text, keyboard). Если трат нет — keyboard=None.
+    """
+    data = get_paginated_expenses(telegram_id, page=page, per_page=5, period='all')
+
+    if data['total_count'] == 0:
+        return 'У вас пока что нет трат для удаления.', None
+
+    # Если запрошенная страница вне диапазона — корректируем на последнюю
+    if page > data['total_pages']:
+        page = data['total_pages']
+        data = get_paginated_expenses(telegram_id, page=page, per_page=5, period='all')
+
+    text = (
+        f'🗑 <b>Удаление трат</b> (всего: {data["total_count"]})\n'
+        'Выберите трату, которую хотите удалить:'
+    )
+    keyboard = keyboard_delete_expenses(data['items'], data['page'], data['total_pages'])
+    return text, keyboard
+
+
+@router.message(F.text.in_({'/delete', 'Удалить трату'}))
+async def start_delete_expense(message: Message, state: FSMContext) -> None:
+    """
+    Хендлер команды /delete и кнопки 'Удалить трату'.
+    Очищает состояние и показывает первый экран удаления.
+    """
+    await state.clear()
+    text, kb = await _render_delete_view(message.from_user.id, page=1)
+
+    if kb is None:
+        await message.answer(text, reply_markup=keyboard_start())
         return
 
-    text = ''
-    builder = InlineKeyboardBuilder()
+    await message.answer(text, reply_markup=kb, parse_mode='HTML')
 
-    for cnt, (e_id, category, amount, date) in enumerate(expenses, start=1):
-        text += f"{cnt}. {category} -- {format_amount(amount)} | {date}\n"
 
-        builder.add(types.InlineKeyboardButton(
-            text=str(cnt),
-            callback_data=f"delete_{e_id}"
-        ))
-
-    builder.adjust(3)
-    text = f'Ваши последние траты ({len(expenses)}):\n' + text
-    text += '\n\nВыберите номер траты, которую хотите удалить:'
-
-    await message.answer(text,  reply_markup=builder.as_markup())
-
-## waiting delete_id
-@router.callback_query(F.data.startswith("delete_"))
-async def process_delete_callback(callback: CallbackQuery) -> None:
-    real_exp_id = int(callback.data.split("_")[1])
-
-    if delete_id_expense(exp_id=real_exp_id, telegram_id=callback.from_user.id) > 0:
-        await callback.message.edit_text(f'Трата id:{real_exp_id} успешно удалена!')
-    else:
-        await callback.message.edit_text('Ошибка: трата не найдена или уже удалена.')
-
+@router.callback_query(F.data == 'del_exp_noop')
+async def delete_noop(callback: CallbackQuery) -> None:
+    """Пустая обработка для неактивных кнопок пагинации."""
     await callback.answer()
+
+
+@router.callback_query(F.data == 'del_exp_close')
+async def delete_close(callback: CallbackQuery) -> None:
+    """Закрывает интерфейс удаления трат."""
+    try:
+        await callback.message.delete()
+    except TelegramBadRequest:
+        pass
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith('del_exp_page:'))
+async def delete_change_page(callback: CallbackQuery) -> None:
+    """Перелистывает страницу в интерфейсе удаления трат."""
+    page = int(callback.data.split(':', 1)[1])
+    text, kb = await _render_delete_view(callback.from_user.id, page=page)
+
+    if kb is not None:
+        try:
+            await callback.message.edit_text(text, reply_markup=kb, parse_mode='HTML')
+        except TelegramBadRequest:
+            pass
+    else:
+        try:
+            await callback.message.edit_text(text)
+        except TelegramBadRequest:
+            pass
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith('del_exp_item:'))
+async def delete_expense_item(callback: CallbackQuery) -> None:
+    """Удаляет конкретную трату по ID и перерисовывает список."""
+    parts = callback.data.split(':')
+    if len(parts) != 3:
+        await callback.answer('Ошибка данных.', show_alert=True)
+        return
+
+    expense_id = int(parts[1])
+    page = int(parts[2])
+
+    deleted = delete_id_expense(callback.from_user.id, expense_id)
+
+    if not deleted:
+        await callback.answer('⚠️ Трата уже была удалена.', show_alert=True)
+        return
+
+    # Перерисовываем текущую страницу после удаления
+    text, kb = await _render_delete_view(callback.from_user.id, page=page)
+
+    if kb is None:
+        # Трат больше нет — финальное сообщение без кнопок
+        try:
+            await callback.message.edit_text('✅ Трата удалена. Больше трат в списке нет.')
+        except TelegramBadRequest:
+            pass
+    else:
+        try:
+            await callback.message.edit_text(text, reply_markup=kb, parse_mode='HTML')
+        except TelegramBadRequest:
+            pass
+
+    await callback.answer('✅ Трата удалена')

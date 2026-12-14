@@ -2,6 +2,7 @@ from aiogram import types
 from aiogram.types import KeyboardButton, InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import ReplyKeyboardBuilder, InlineKeyboardBuilder
 from database import MAX_CATEGORIES
+from utils import format_amount
 
 # Кнопки главного меню. Один источник истины: по этому кортежу строится
 # клавиатура и проверяет MenuGuardMiddleware, поэтому список не разъедется.
@@ -153,3 +154,51 @@ def keyboard_expenses_list(page: int, total_pages: int, period: str = 'all') -> 
 
     builder.adjust(2)
     return builder.as_markup()
+
+
+def keyboard_delete_expenses(items: list[tuple], page: int, total_pages: int) -> InlineKeyboardMarkup:
+    """
+    Inline-клавиатура для выбора траты к удалению с пагинацией.
+    items: список кортежей (expense_id, category_name, amount, date_str)
+    """
+    rows: list[list[InlineKeyboardButton]] = []
+
+    # Каждая трата — отдельный ряд
+    for expense_id, category_name, amount, date_str in items:
+        short_date = date_str.split('-')[2] + '.' + date_str.split('-')[1]
+
+        if len(category_name) > 16:
+            display_cat = category_name[:15] + '…'
+        else:
+            display_cat = category_name
+
+        button_text = f' {display_cat} — {format_amount(amount)} руб. ({short_date})'
+        rows.append([
+            InlineKeyboardButton(
+                text=button_text,
+                callback_data=f'del_exp_item:{expense_id}:{page}'
+            )
+        ])
+
+    # Ряд пагинации
+    if total_pages > 1:
+        if page > 1:
+            prev_btn = InlineKeyboardButton(text='⬅️', callback_data=f'del_exp_page:{page - 1}')
+        else:
+            prev_btn = InlineKeyboardButton(text='·', callback_data='del_exp_noop')
+
+        page_btn = InlineKeyboardButton(text=f'Стр. {page}/{total_pages}', callback_data='del_exp_noop')
+
+        if page < total_pages:
+            next_btn = InlineKeyboardButton(text='➡️', callback_data=f'del_exp_page:{page + 1}')
+        else:
+            next_btn = InlineKeyboardButton(text='·', callback_data='del_exp_noop')
+
+        rows.append([prev_btn, page_btn, next_btn])
+
+    # Кнопка закрытия
+    rows.append([
+        InlineKeyboardButton(text='❌ Закрыть', callback_data='del_exp_close')
+    ])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)
