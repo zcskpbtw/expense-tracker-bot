@@ -2,9 +2,9 @@ from aiogram import Router, F
 from aiogram.types import Message, BufferedInputFile
 from aiogram.fsm.context import FSMContext
 
-from database import get_expenses_for_chart
-from charts import create_pie_chart
-from keyboards import keyboard_start
+from bot.database.db import get_expenses_for_chart
+from bot.services.charts import create_pie_chart
+from bot.keyboards.keyboards import keyboard_start
 
 import asyncio
 

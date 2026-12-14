@@ -13,13 +13,12 @@ import sys
 from aiogram.exceptions import TelegramNetworkError
 
 from config import bot, dp, settings
-from database import init_db
-from handlers import (add_expense, chart, delete_all_expenses, delete_id_expense,
-                      fallback, list_expenses, start, stats)
-from keyboards import MAIN_MENU_BUTTONS
-from logger_config import setup_logger
-from middlewares.error_handler import setup_error_handler
-from middlewares.menu_guard import MenuGuardMiddleware
+from bot.database.db import init_db
+from bot.handlers import add_expense, chart, delete_all_expenses, delete_id_expense, fallback, list_expenses, start, stats
+from bot.keyboards.keyboards import MAIN_MENU_BUTTONS
+from bot.utils.logger import setup_logger
+from bot.middlewares.error_handler import setup_error_handler
+from bot.middlewares.menu_guard import MenuGuardMiddleware
 
 logger = logging.getLogger(__name__)
 

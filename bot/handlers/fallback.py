@@ -2,7 +2,7 @@ from aiogram import Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from keyboards import keyboard_start
+from bot.keyboards.keyboards import keyboard_start
 
 
 router = Router(name='fallback')

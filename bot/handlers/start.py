@@ -3,8 +3,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from aiogram.filters import CommandStart, Command
 
-from keyboards import keyboard_start
-from database import set_default_categories
+from bot.keyboards.keyboards import keyboard_start
+from bot.database.db import set_default_categories
 
 router = Router(name='start')
 

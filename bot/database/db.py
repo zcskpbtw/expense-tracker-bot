@@ -7,8 +7,11 @@ from pathlib import Path
 # поэтому запуск из другого каталога (systemd, планировщик, чужой cwd) создавал
 # пустую базу рядом с процессом — «все траты исчезли». Путь можно переопределить
 # через DB_PATH, иначе берём файл рядом с этим модулем.
-BASE_DIR = Path(__file__).resolve().parent
-DB_NAME = Path(os.getenv('DB_PATH') or BASE_DIR / 'expenses.db').resolve()
+BASE_DIR = Path(__file__).resolve().parents[2]
+DB_DIR = BASE_DIR / 'data'
+DB_PATH = DB_DIR / 'expenses.db'
+DB_DIR.mkdir(parents=True, exist_ok=True)
+DB_NAME = Path(os.getenv('DB_PATH') or DB_PATH).resolve()
 
 # Лимит категорий на пользователя: правило одно для БД и для клавиатуры.
 MAX_CATEGORIES = 9

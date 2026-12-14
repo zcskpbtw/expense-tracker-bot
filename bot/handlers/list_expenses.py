@@ -3,9 +3,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from aiogram.exceptions import TelegramBadRequest
 
-from database import get_paginated_expenses
-from keyboards import keyboard_start, keyboard_expenses_list
-from utils import format_amount
+from bot.database.db import get_paginated_expenses
+from bot.keyboards.keyboards import keyboard_start, keyboard_expenses_list
+from bot.utils.validators import format_amount
 
 router = Router(name='list')
 

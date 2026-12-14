@@ -2,9 +2,9 @@ from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 
-from database import get_detailed_stats
-from keyboards import keyboard_stats_period
-from utils import format_amount
+from bot.database.db import get_detailed_stats
+from bot.keyboards.keyboards import keyboard_stats_period
+from bot.utils.validators import format_amount
 
 router = Router(name='stats')
 

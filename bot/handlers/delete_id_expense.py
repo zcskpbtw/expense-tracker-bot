@@ -4,9 +4,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.exceptions import TelegramBadRequest
 
-from database import delete_id_expense, get_paginated_expenses
-from utils import format_amount
-from keyboards import keyboard_start, keyboard_delete_expenses
+from bot.database.db import delete_id_expense, get_paginated_expenses
+from bot.utils.validators import format_amount
+from bot.keyboards.keyboards import keyboard_start, keyboard_delete_expenses
 
 router = Router(name='delete')
 

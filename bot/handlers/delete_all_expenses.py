@@ -4,8 +4,8 @@ from aiogram.types import Message
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
-from database import delete_all_expenses
-from keyboards import keyboard_start, keyboard_accept
+from bot.database.db import delete_all_expenses
+from bot.keyboards.keyboards import keyboard_start, keyboard_accept
 
 
 router = Router(name='delete_all')

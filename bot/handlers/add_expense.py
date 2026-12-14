@@ -6,7 +6,7 @@ from aiogram.fsm.state import StatesGroup, State
 import sqlite3
 from datetime import date, datetime, timedelta
 
-from database import (
+from bot.database.db import (
     add_expense,
     get_user_categories,
     add_user_category,
@@ -14,7 +14,7 @@ from database import (
     set_default_categories,
     MAX_CATEGORIES,
 )
-from keyboards import (
+from bot.keyboards.keyboards import (
     keyboard_start,
     keyboard_categories,
     keyboard_add,
@@ -22,7 +22,7 @@ from keyboards import (
     keyboard_delete_categories,
     keyboard_accept,
 )
-from utils import (
+from bot.utils.validators import (
     parse_amount,
     format_amount,
     message_back,

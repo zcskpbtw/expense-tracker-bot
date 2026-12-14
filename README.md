@@ -42,19 +42,45 @@ UI/UX: Удаления трат на Inline-кнопки (без ввода ID 
 
 ## Структура проекта
 
-main.py — Точка входа, запуск бота.
-
-config.py — Конфигурация, настройка бота и прокси.
-
-logger_config.py - Настройка и вывод логов.
-
-charts.py - Построение графиков
-
-database.py — Слой работы с базой данных (SQL-запросы).
-
-keyboards.py — Централизованное создание клавиатур для UI.
-
-handlers/ — Папка с роутерами.
+```
+expense-tracker-bot/
+├── main.py                    # Точка входа: инициализация Bot, Dispatcher, роутеров, мидлварей и polling
+├── config.py                  # Загрузка настроек из окружения (токен бота, прокси/API URL)
+├── bot/
+│   ├── __init__.py
+│   ├── database/
+│   │   ├── __init__.py
+│   │   └── db.py              # Схема БД и все SQL-запросы
+│   ├── handlers/
+│   │   ├── __init__.py
+│   │   ├── start.py           # /start, регистрация пользователя
+│   │   ├── add_expense.py     # FSM добавления траты
+│   │   ├── list_expenses.py   # Постраничный список трат
+│   │   ├── stats.py           # Сводная статистика
+│   │   ├── chart.py           # Отправка графика трат
+│   │   ├── delete_id_expense.py # Точечное удаление трат
+│   │   ├── delete_all_expenses.py # Полная очистка трат
+│   │   └── fallback.py        # Обработка неизвестных сообщений
+│   ├── keyboards/
+│   │   ├── __init__.py
+│   │   └── keyboards.py       # Reply- и Inline-клавиатуры
+│   ├── middlewares/
+│   │   ├── __init__.py
+│   │   ├── menu_guard.py      # Защита от зависания в FSM
+│   │   └── error_handler.py   # Глобальный обработчик ошибок
+│   ├── services/
+│   │   ├── __init__.py
+│   │   └── charts.py          # Построение кольцевой диаграммы
+│   └── utils/
+│       ├── __init__.py
+│       ├── validators.py      # Валидация/парсинг чисел и дат
+│       └── logger.py          # Настройка логирования
+├── data/
+│   └── expenses.db            # Файл базы данных
+├── scripts/
+│   └── seed_expenses.py       # Вспомогательный скрипт для генерации тестовых трат
+├── requirements.txt           # Зависимости проекта
+```
 
 ## 🚀 Как запустить локально:
 

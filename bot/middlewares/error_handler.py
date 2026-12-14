@@ -10,7 +10,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.types import ErrorEvent, Message, CallbackQuery
 from aiogram.exceptions import TelegramBadRequest
 
-from keyboards import keyboard_start
+from bot.keyboards.keyboards import keyboard_start
 
 logger = logging.getLogger(__name__)
 

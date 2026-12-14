@@ -5,6 +5,6 @@
 подписки) добавляются сюда же и подключаются в run_proxy.py.
 """
 
-from middlewares.menu_guard import MenuGuardMiddleware
+from .menu_guard import MenuGuardMiddleware
 
 __all__ = ['MenuGuardMiddleware']

@@ -16,7 +16,7 @@ from aiogram import BaseMiddleware
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, TelegramObject, Update
 
-from keyboards import MAIN_MENU_BUTTONS
+from bot.keyboards.keyboards import MAIN_MENU_BUTTONS
 
 # Команды, которые тоже означают «начать заново», а не «продолжить ввод».
 RESET_COMMANDS: frozenset[str] = frozenset({

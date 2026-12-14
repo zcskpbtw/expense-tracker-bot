@@ -6,7 +6,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from utils import format_amount
+from bot.utils.validators import format_amount
 
 
 def create_pie_chart(data: List[Tuple[str, float]]) -> Optional[io.BytesIO]:

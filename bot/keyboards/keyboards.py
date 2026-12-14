@@ -1,8 +1,8 @@
 from aiogram import types
 from aiogram.types import KeyboardButton, InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import ReplyKeyboardBuilder, InlineKeyboardBuilder
-from database import MAX_CATEGORIES
-from utils import format_amount
+from bot.database.db import MAX_CATEGORIES
+from bot.utils.validators import format_amount
 
 # Кнопки главного меню. Один источник истины: по этому кортежу строится
 # клавиатура и проверяет MenuGuardMiddleware, поэтому список не разъедется.

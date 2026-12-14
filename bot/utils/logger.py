@@ -33,3 +33,19 @@ def setup_logger() -> None:
     root_logger.setLevel(logging.INFO)
     root_logger.handlers.clear()
     root_logger.addHandler(handler)
+
+    # Настройка файловой ротации логов (путь строится от корня проекта)
+    from pathlib import Path
+    BASE_DIR = Path(__file__).resolve().parents[2]
+    LOG_DIR = BASE_DIR / 'logs'
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    
+    from logging.handlers import RotatingFileHandler
+    file_handler = RotatingFileHandler(
+        LOG_DIR / 'bot.log',
+        maxBytes=1024 * 1024 * 5,  # 5 MB
+        backupCount=3,
+        encoding='utf-8'
+    )
+    file_handler.setFormatter(formatter)
+    root_logger.addHandler(file_handler)
