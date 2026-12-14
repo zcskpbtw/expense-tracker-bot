@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 """
 Вспомогательные функции для проверки пользовательского ввода.
@@ -55,10 +55,13 @@ def parse_date(raw_text: str) -> date | None:
         return None
 
     # Очистка: удаление лишних пробелов и неразрывных пробелов
-    cleaned = raw_text.strip().replace('\u00a0', ' ')
-    # Сжатие множественных пробелов в один
-    while '  ' in cleaned:
-        cleaned = cleaned.replace('  ', ' ')
+    cleaned = ' '.join(raw_text.strip().split()).lower()
+
+    # Ключевые слова для относительных дат
+    if cleaned == 'сегодня':
+        return date.today()
+    if cleaned == 'вчера':
+        return date.today() - timedelta(days=1)
 
     formats_to_try = [
         # Полные форматы (день-месяц-год)

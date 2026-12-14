@@ -27,7 +27,10 @@ def keyboard_start():
 
 def keyboard_add():
     kb = [
-        [types.KeyboardButton(text='Сегодня')],
+        [
+            types.KeyboardButton(text='Сегодня'),
+            types.KeyboardButton(text='Вчера')
+        ],
         [types.KeyboardButton(text='Отмена')]
     ]
     keyboard = types.ReplyKeyboardMarkup(

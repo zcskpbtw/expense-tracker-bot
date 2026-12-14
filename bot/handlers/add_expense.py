@@ -149,27 +149,21 @@ async def process_date(message: Message, state: FSMContext) -> None:
                              reply_markup=keyboard_start())
         return
 
-    date_str: str
-    if text.lower() == 'сегодня':
-        date_str = date.today().strftime('%Y-%m-%d')
-    elif text.lower() == 'вчера':
-        date_str = (date.today() - timedelta(days=1)).strftime('%Y-%m-%d')
-    else:
-        parsed_date = parse_date(text)
-        if parsed_date is None:
-            await message.answer(
-                '❌ Некорректная дата. Примеры форматов: 07.12.2026, 07 12 2026, 07.12 или 2026-12-07.',
-                reply_markup=keyboard_add()
-            )
-            return
+    parsed_date = parse_date(text)
+    if parsed_date is None:
+        await message.answer(
+            '❌ Некорректная дата. Примеры форматов: 07.12.2026, 07 12 2026, 07.12 или 2026-12-07.',
+            reply_markup=keyboard_add()
+        )
+        return
 
-        if parsed_date > date.today():
-            await message.answer(
-                '❌ Нельзя указать дату из будущего. Введите сегодняшнюю или прошедшую дату:',
-                reply_markup=keyboard_add()
-            )
-            return
-        date_str = parsed_date.strftime('%Y-%m-%d')
+    if parsed_date > date.today():
+        await message.answer(
+            '❌ Нельзя указать дату из будущего. Введите сегодняшнюю или прошедшую дату:',
+            reply_markup=keyboard_add()
+        )
+        return
+    date_str = parsed_date.strftime('%Y-%m-%d')
 
 
     try:
