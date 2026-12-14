@@ -44,6 +44,7 @@ def _get_cursor():
     finally:
         con.close()
 
+
 def _get_or_create_user(cur, telegram_id):
     """
     Возвращает внутренний id пользователя, создавая запись при первом визите.
@@ -170,10 +171,10 @@ def add_expense(telegram_id, date, category_name, amount):
         category_id_db = _get_or_create_category(cur, user_id_db, category_name)
 
         cur.execute('''
-                        INSERT INTO expenses (user_id, 
-                                              category_id, 
-                                              date, 
-                                              amount) 
+                        INSERT INTO expenses (user_id,
+                                              category_id,
+                                              date,
+                                              amount)
                         VALUES (?,?,?,?)
         ''', (user_id_db, category_id_db, date, amount))
 
@@ -222,7 +223,7 @@ def add_user_category(telegram_id, name):
                         SELECT COUNT(*) 
                         FROM categories 
                         WHERE user_id = ?
-            ''', (user_id_db,))
+        ''', (user_id_db,))
 
         if cur.fetchone()[0] >= MAX_CATEGORIES:
             return 'limit'
@@ -231,7 +232,7 @@ def add_user_category(telegram_id, name):
                         INSERT INTO categories (user_id, name) 
                         VALUES (?,?) 
                         ON CONFLICT (user_id, name) DO NOTHING
-            ''', (user_id_db, name))
+        ''', (user_id_db, name))
 
         # rowcount == 0 значит, что строка уже была (сработал UNIQUE-индекс).
         return 'ok' if cur.rowcount else 'exists'
@@ -276,86 +277,218 @@ def set_default_categories(telegram_id):
 
 
 ## stats
-def get_all_expenses(telegram_id):
+def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | None:
+    """
+    Возвращает подробную статистику за выбранный период.
+    period: 'today', 'week', 'month', 'all'
+    """
     with _get_cursor() as cur:
-        cur.execute('''
-                        SELECT SUM (e.amount), 
-                               COUNT (DISTINCT e.date) 
-                        FROM expenses e 
-                        JOIN users u ON u.id = e.user_id  
-                        AND u.telegram_id = ?; 
-        ''', (telegram_id,))
-        res = cur.fetchall()
+        # Базовые условия
+        user_id = _get_or_create_user(cur, telegram_id)
+        base_where = [f"e.user_id = {user_id}", "e.date <= DATE('now', 'localtime')"]
 
-        return res
+        # Определяем диапазоны дат
+        if period == 'today':
+            current_where = base_where + ["e.date = DATE('now', 'localtime')"]
+            prev_where = base_where + ["e.date = DATE('now', 'localtime', '-1 day')"]
+        elif period == 'week':
+            current_where = base_where + [
+                "e.date >= DATE('now', 'localtime', '-6 days')",
+                "e.date <= DATE('now', 'localtime')"
+            ]
+            prev_where = base_where + [
+                "e.date >= DATE('now', 'localtime', '-13 days')",
+                "e.date <= DATE('now', 'localtime', '-7 days')"
+            ]
+        elif period == 'month':
+            current_where = base_where + [
+                "strftime('%Y-%m', e.date) = strftime('%Y-%m', 'now', 'localtime')"
+            ]
+            prev_where = base_where + [
+                "strftime('%Y-%m', e.date) = strftime('%Y-%m', 'now', 'localtime', 'start of month', '-1 day')"
+            ]
+        elif period == 'all':
+            current_where = base_where.copy()
+            prev_where = None
+        else:
+            return None
 
-def get_max_expense(telegram_id):
-    with _get_cursor() as cur:
-        cur.execute('''
-                        SELECT e.date, 
-                            c.name, 
-                            e.amount 
-                        FROM expenses e 
-                        JOIN categories c ON c.id = e.category_id 
-                        JOIN users u ON u.id = e.user_id 
-                        AND u.telegram_id = ? 
-                        ORDER BY amount DESC 
-                        LIMIT 1; 
-            ''', (telegram_id,))
-        res = cur.fetchall()
+        # Текущий период
+        cur.execute(f'''
+            SELECT 
+                SUM(e.amount) as total,
+                COUNT(e.id) as count,
+                MAX(e.amount) as max_amt,
+                c.name as max_cat,
+                e.date as max_date
+            FROM expenses e
+            JOIN categories c ON c.id = e.category_id
+            WHERE {" AND ".join(current_where)}
+        ''')
+        row = cur.fetchone()
+        if not row or row[0] is None:
+            return None
 
-        return res
+        total_amount = row[0]
+        count = row[1]
+        max_amt = row[2]
+        max_cat = row[3]
+        max_date = row[4]
 
-def get_avg_expenses(telegram_id):
-    with _get_cursor() as cur:
+        # Топ категории
+        cur.execute(f'''
+            SELECT c.name, SUM(e.amount) as sum_amt
+            FROM expenses e
+            JOIN categories c ON c.id = e.category_id
+            WHERE {" AND ".join(current_where)}
+            GROUP BY c.id
+            ORDER BY sum_amt DESC
+            LIMIT 3
+        ''')
+        top_categories = cur.fetchall()
 
-        cur.execute('''
-                        SELECT SUM(e.amount), 
-                               COUNT(DISTINCT e.date) 
-                        FROM expenses e 
-                        JOIN users u ON u.id = e.user_id 
-                        WHERE u.telegram_id = ? 
-        ''', (telegram_id,))
-        res = cur.fetchall()
+        # Прошлый период
+        prev_total = None
+        if prev_where:
+            cur.execute(f'''
+                SELECT SUM(e.amount)
+                FROM expenses e
+                WHERE {" AND ".join(prev_where)}
+            ''')
+            prev_row = cur.fetchone()
+            if prev_row and prev_row[0] is not None:
+                prev_total = prev_row[0]
 
-        return res
+        # Средний расход в день
+        if period == 'today':
+            avg_per_day = total_amount
+        elif period == 'week':
+            avg_per_day = total_amount / 7
+        elif period == 'month':
+            cur.execute("SELECT CAST(strftime('%d', 'now', 'localtime') AS INTEGER)")
+            days_in_month = cur.fetchone()[0]
+            avg_per_day = total_amount / max(1, days_in_month)
+        elif period == 'all':
+            cur.execute('''
+                SELECT 
+                    julianday(DATE('now', 'localtime')) - julianday(MIN(e.date)) + 1
+                FROM expenses e
+                WHERE e.user_id = ?
+            ''', (user_id,))
+            days_total = cur.fetchone()[0]
+            avg_per_day = total_amount / max(1, days_total)
+
+        return {
+            'total_amount': total_amount,
+            'count': count,
+            'avg_per_day': avg_per_day,
+            'max_expense': (max_amt, max_cat, max_date),
+            'top_categories': top_categories,
+            'prev_total': prev_total
+        }
 
 
 ## chart
 def get_expenses_for_chart(telegram_id):
     with _get_cursor() as cur:
-        cur.execute('''
+            cur.execute('''
                         SELECT c.name, 
                             SUM(e.amount) AS sum_amounts 
-                        FROM expenses e  
+                        FROM expenses e 
                         JOIN categories c ON c.id = e.category_id 
                         JOIN users u ON u.id = e.user_id 
                         WHERE u.telegram_id =  ? 
                         GROUP BY c.name 
                         ORDER BY sum_amounts DESC ;
-                ''', (telegram_id,))
+            ''', (telegram_id,))
+            res = cur.fetchall()
+
+    return res
+
+
+## list
+def get_list_expenses(telegram_id):
+    with _get_cursor() as cur:
+        cur.execute('''
+                        SELECT * FROM (
+                            SELECT e.id, 
+                            c.name,            
+                            e.amount, 
+                            e.date 
+                            FROM users u 
+                            JOIN categories c ON c.user_id = u.id 
+                            JOIN expenses e ON e.user_id = u.id 
+                            AND e.category_id = c.id
+                            WHERE u.telegram_id = ?
+                            ORDER BY e.date DESC, e.id DESC
+                            LIMIT 10
+                        )
+                        ORDER BY id ASC;
+        ''',(telegram_id,))
         res = cur.fetchall()
 
         return res
 
 
-## list
-def get_list_expenses(telegram_id: int) -> list[tuple]:
+def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int = 10, period: str = 'all') -> dict:
+    """
+    Возвращает траты пользователя с пагинацией и фильтром по периоду.
+
+    :param telegram_id: Telegram ID пользователя
+    :param page: Номер страницы (начиная с 1)
+    :param per_page: Количество записей на странице
+    :param period: 'all' или 'month'
+    :return: Словарь с данными для пагинации и списком трат
+    """
     with _get_cursor() as cur:
-        cur.execute('''
-            SELECT id, name, amount, date
-            FROM (
-                SELECT e.id, c.name, e.amount, e.date
-                FROM expenses e
-                JOIN users u ON e.user_id = u.id
-                JOIN categories c ON e.category_id = c.id
-                WHERE u.telegram_id = ?
-                ORDER BY e.date DESC, e.id DESC
-                LIMIT 10
-            )
-            ORDER BY date ASC, id ASC;
-        ''', (telegram_id,))
-        return cur.fetchall()
+        user_id = _get_or_create_user(cur, telegram_id)
+
+        # Базовый запрос для подсчёта
+        count_query = '''
+            SELECT COUNT(e.id), COALESCE(SUM(e.amount), 0)
+            FROM expenses e
+            JOIN users u ON e.user_id = u.id
+            JOIN categories c ON e.category_id = c.id
+            WHERE u.telegram_id = ?
+        '''
+        params = [telegram_id]
+
+        if period == 'month':
+            count_query += " AND strftime('%Y-%m', e.date) = strftime('%Y-%m', 'now', 'localtime')"
+
+        cur.execute(count_query, params)
+        total_count, total_sum = cur.fetchone()
+
+        # Запрос для получения страницы
+        items_query = '''
+            SELECT e.id, c.name, e.amount, e.date
+            FROM expenses e
+            JOIN users u ON e.user_id = u.id
+            JOIN categories c ON e.category_id = c.id
+            WHERE u.telegram_id = ?
+        '''
+
+        if period == 'month':
+            items_query += " AND strftime('%Y-%m', e.date) = strftime('%Y-%m', 'now', 'localtime')"
+
+        items_query += '''
+            ORDER BY e.date DESC, e.id DESC
+            LIMIT ? OFFSET ?
+        '''
+
+        offset = (page - 1) * per_page
+        cur.execute(items_query, [telegram_id, per_page, offset])
+        items = cur.fetchall()
+
+        total_pages = max(1, (total_count + per_page - 1) // per_page)
+
+        return {
+            'items': items,
+            'total_count': total_count,
+            'total_sum': total_sum,
+            'page': page,
+            'total_pages': total_pages
+        }
 
 
 ## delete
@@ -377,7 +510,7 @@ def delete_category_expenses(telegram_id, category):
                         WHERE user_id = (SELECT id 
                                          FROM users 
                                          WHERE telegram_id = ?) 
-                        AND name = ?
+                        AND name =?
                             ''', (telegram_id, category))
         res = cur.rowcount
 
@@ -389,7 +522,7 @@ def delete_all_expenses(telegram_id):
                         DELETE FROM expenses 
                         WHERE user_id = (SELECT id 
                                          FROM users 
-                                         WHERE telegram_id = ?)
+                                         WHERE telegram_id =?)
         ''',(telegram_id,))
         res = cur.rowcount
 

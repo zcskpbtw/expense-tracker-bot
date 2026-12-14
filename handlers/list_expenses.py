@@ -1,31 +1,75 @@
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
+from aiogram.exceptions import TelegramBadRequest
 
-from database import get_list_expenses
-from keyboards import keyboard_start
+from database import get_paginated_expenses
+from keyboards import keyboard_start, keyboard_expenses_list
 from utils import format_amount
-
 
 router = Router(name='list')
 
-## waiting command list
+
+def _build_expenses_list_text(data: dict, period: str) -> str:
+    """
+    Формирует текст сообщения со списком трат.
+    """
+    if period == 'all':
+        header = '📋 <b>Все траты:</b>'
+    else:
+        header = '📋 <b>Траты за текущий месяц:</b>'
+
+    if data['total_count'] == 0:
+        return f"{header}\n\nЗа этот период трат пока нет."
+
+    text = f"{header}\n\n"
+    text += f"Всего записей: <b>{data['total_count']}</b> на сумму <b>{format_amount(data['total_sum'])} руб.</b>\n\n"
+
+    start_idx = (data['page'] - 1) * 10 + 1
+    for idx, (exp_id, category, amount, date) in enumerate(data['items'], start=start_idx):
+        text += f"{idx}. <b>{category}</b> — {format_amount(amount)} руб. <i>({date})</i>\n"
+
+    return text
+
+
 @router.message(F.text.in_({'/list', 'Список трат'}))
 async def get_expenses(message: Message, state: FSMContext):
-
     await state.clear()
 
-    expenses = get_list_expenses(telegram_id=message.from_user.id)
-    if not expenses:
-        await message.answer('У вас пока что нет трат',
-                             reply_markup=keyboard_start())
+    data = get_paginated_expenses(telegram_id=message.from_user.id, page=1, period='all')
+    text = _build_expenses_list_text(data, period='all')
+    reply_markup = keyboard_expenses_list(page=data['page'], total_pages=data['total_pages'], period='all')
+
+    await message.answer(text, reply_markup=reply_markup, parse_mode='HTML')
+
+
+@router.callback_query(F.data == 'list_noop')
+async def handle_list_noop(callback):
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith('list_page:'))
+async def handle_list_page(callback):
+    try:
+        _, period, page_str = callback.data.split(':')
+        page = int(page_str)
+    except (ValueError, IndexError):
+        await callback.answer()
         return
 
-    text = ''
+    data = get_paginated_expenses(telegram_id=callback.from_user.id, page=page, period=period)
 
-    for cnt, (e_id, category, amount, date) in enumerate(expenses, start=1):
-        text += f"{cnt}. {category} -- {format_amount(amount)} | {date}\n"
+    # Если запрошенная страница больше доступных (например, после удаления трат), показываем последнюю
+    if page > data['total_pages']:
+        data = get_paginated_expenses(telegram_id=callback.from_user.id, page=data['total_pages'], period=period)
 
-    text = f'Ваши последние добавленные траты ({len(expenses)}):\n' + text
+    text = _build_expenses_list_text(data, period=period)
+    reply_markup = keyboard_expenses_list(page=data['page'], total_pages=data['total_pages'], period=period)
 
-    await message.answer(text, reply_markup=keyboard_start())
+    try:
+        await callback.message.edit_text(text, reply_markup=reply_markup, parse_mode='HTML')
+    except TelegramBadRequest:
+        # Сообщение могло быть изменено или удалено, игнорируем ошибку
+        pass
+
+    await callback.answer()
