@@ -52,7 +52,7 @@ expense-tracker-bot/
 ├── scripts/
 │   └── seed_expenses.py       # Вспомогательный скрипт для генерации тестовых трат в БД
 ├── requirements.txt           # Зависимости проекта
-└── README.md                  # Этот файл
+└── README.md                 
 ```
 
 ## Установка и запуск
