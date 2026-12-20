@@ -204,6 +204,9 @@ async def cmd_limits(message: Message, state: FSMContext) -> None:
     """Показывает статус месячных лимитов и прогресс расходов."""
     await state.clear()
 
+    # Разворачиваем нижнюю Reply-клавиатуру, если она была свёрнута
+    await message.answer('🎯 Раздел лимитов:', reply_markup=keyboard_start())
+
     status = get_limits_status(message.from_user.id)
     await message.answer(
         _build_limits_text(status),

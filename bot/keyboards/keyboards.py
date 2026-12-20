@@ -8,20 +8,27 @@ from bot.utils.validators import format_amount
 # клавиатура и проверяет MenuGuardMiddleware, поэтому список не разъедется.
 MAIN_MENU_BUTTONS: tuple[str, ...] = (
     'Добавить трату',
+    'Список трат',
     'Статистика',
     'Лимиты',
     'График',
-    'Список трат',
-    'Удалить трату',
+    'Удаление',
+    'Помощь',
 )
 
 
 def keyboard_start():
-    kb = [[KeyboardButton(text=label)] for label in MAIN_MENU_BUTTONS]
+    buttons = [KeyboardButton(text=label) for label in MAIN_MENU_BUTTONS[:7]]
+    kb = [
+        [buttons[0]],
+        buttons[1:3],
+        buttons[3:5],
+        buttons[5:7],
+    ]
     keyboard = types.ReplyKeyboardMarkup(
         keyboard=kb,
         resize_keyboard=True,
-        input_field_placeholder='Выберите действие:'
+        input_field_placeholder='Выберите действие:',
     )
     return keyboard
 
@@ -30,25 +37,25 @@ def keyboard_add():
     kb = [
         [
             types.KeyboardButton(text='Сегодня'),
-            types.KeyboardButton(text='Вчера')
+            types.KeyboardButton(text='Вчера'),
         ],
-        [types.KeyboardButton(text='Отмена')]
+        [types.KeyboardButton(text='Отмена')],
     ]
     keyboard = types.ReplyKeyboardMarkup(
         keyboard=kb,
         resize_keyboard=True,
-        input_field_placeholder='Введите дату:'
+        input_field_placeholder='Введите дату:',
     )
     return keyboard
 
 
 def keyboard_return():
     kb = [
-        [KeyboardButton(text='Отмена')]
+        [KeyboardButton(text='Отмена')],
     ]
     keyboard = types.ReplyKeyboardMarkup(
         keyboard=kb,
-        resize_keyboard=True
+        resize_keyboard=True,
     )
     return keyboard
 
@@ -56,11 +63,11 @@ def keyboard_return():
 def keyboard_accept():
     kb = [
         [KeyboardButton(text='Да')],
-        [KeyboardButton(text='Отмена')]
+        [KeyboardButton(text='Отмена')],
     ]
     keyboard = types.ReplyKeyboardMarkup(
         keyboard=kb,
-        resize_keyboard=True
+        resize_keyboard=True,
     )
     return keyboard
 
@@ -110,14 +117,14 @@ def keyboard_stats_period(active_period: str = 'month') -> InlineKeyboardMarkup:
         ('today', 'Сегодня'),
         ('week', 'Неделя'),
         ('month', 'Месяц'),
-        ('all', 'Всё время')
+        ('all', 'Всё время'),
     ]
 
     for key, title in buttons:
         display_title = f'• {title} •' if key == active_period else title
         builder.button(
             text=display_title,
-            callback_data=f'stats_period:{key}'
+            callback_data=f'stats_period:{key}',
         )
 
     builder.adjust(2)
@@ -180,7 +187,7 @@ def keyboard_delete_expenses(items: list[tuple], page: int, total_pages: int) ->
         rows.append([
             InlineKeyboardButton(
                 text=button_text,
-                callback_data=f'del_exp_item:{expense_id}:{page}'
+                callback_data=f'del_exp_item:{expense_id}:{page}',
             )
         ])
 
@@ -202,7 +209,7 @@ def keyboard_delete_expenses(items: list[tuple], page: int, total_pages: int) ->
 
     # Кнопка закрытия
     rows.append([
-        InlineKeyboardButton(text='❌ Закрыть', callback_data='del_exp_close')
+        InlineKeyboardButton(text='❌ Закрыть', callback_data='del_exp_close'),
     ])
 
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -219,7 +226,7 @@ def keyboard_limits_main(has_global: bool, has_categories_limits: bool) -> Inlin
         rows.append([
             InlineKeyboardButton(
                 text='➕ Увеличить лимит / Возврат',
-                callback_data='lim_inc_menu'
+                callback_data='lim_inc_menu',
             )
         ])
 
@@ -236,7 +243,7 @@ def keyboard_global_limit_actions(has_global: bool) -> InlineKeyboardMarkup:
         rows.append([
             InlineKeyboardButton(
                 text='🗑 Сбросить общий лимит',
-                callback_data='lim_global_del'
+                callback_data='lim_global_del',
             )
         ])
 
@@ -253,7 +260,7 @@ def keyboard_limits_categories(categories: list[str], action_prefix: str) -> Inl
         rows.append([
             InlineKeyboardButton(
                 text=category_name,
-                callback_data=f'{action_prefix}:{category_name}'
+                callback_data=f'{action_prefix}:{category_name}',
             )
             for category_name in pair
         ])
@@ -271,7 +278,7 @@ def keyboard_category_limit_actions(
         [
             InlineKeyboardButton(
                 text='✏️ Задать / изменить',
-                callback_data=f'lim_cat_set:{category_name}'
+                callback_data=f'lim_cat_set:{category_name}',
             )
         ],
     ]
@@ -280,7 +287,7 @@ def keyboard_category_limit_actions(
         rows.append([
             InlineKeyboardButton(
                 text='🗑 Сбросить лимит',
-                callback_data=f'lim_cat_del:{category_name}'
+                callback_data=f'lim_cat_del:{category_name}',
             )
         ])
 
@@ -297,7 +304,7 @@ def keyboard_increase_target(
 
     if has_global:
         rows.append([
-            InlineKeyboardButton(text='💰 Общий лимит', callback_data='lim_inc_global')
+            InlineKeyboardButton(text='💰 Общий лимит', callback_data='lim_inc_global'),
         ])
 
     for index in range(0, len(limited_categories), 2):
@@ -305,10 +312,31 @@ def keyboard_increase_target(
         rows.append([
             InlineKeyboardButton(
                 text=category_name,
-                callback_data=f'lim_inc_cat:{category_name}'
+                callback_data=f'lim_inc_cat:{category_name}',
             )
             for category_name in pair
         ])
 
     rows.append([InlineKeyboardButton(text='⬅️ Назад', callback_data='lim_back')])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def keyboard_delete_menu() -> InlineKeyboardMarkup:
+    """Inline-клавиатура выбора режима удаления."""
+    builder = InlineKeyboardBuilder()
+
+    builder.button(
+        text='Удалить конкретную трату',
+        callback_data='del_menu:single',
+    )
+    builder.button(
+        text='Очистить все траты',
+        callback_data='del_menu:all',
+    )
+    builder.button(
+        text='❌ Закрыть',
+        callback_data='del_menu:close',
+    )
+
+    builder.adjust(1)
+    return builder.as_markup()

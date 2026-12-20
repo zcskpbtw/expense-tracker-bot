@@ -36,6 +36,8 @@ def _build_expenses_list_text(data: dict, period: str) -> str:
 async def get_expenses(message: Message, state: FSMContext):
     await state.clear()
 
+    await message.answer('Раздел списка трат:', reply_markup=keyboard_start())
+
     data = get_paginated_expenses(telegram_id=message.from_user.id, page=1, period='all')
     text = _build_expenses_list_text(data, period='all')
     reply_markup = keyboard_expenses_list(page=data['page'], total_pages=data['total_pages'], period='all')

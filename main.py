@@ -25,7 +25,7 @@ from bot.handlers import (
     start,
     stats,
 )
-from bot.keyboards.keyboards import MAIN_MENU_BUTTONS
+
 from bot.utils.logger import setup_logger
 from bot.middlewares.error_handler import setup_error_handler
 from bot.middlewares.menu_guard import MenuGuardMiddleware
@@ -45,7 +45,7 @@ def setup_middlewares() -> None:
     фильтров хендлеров, иначе сообщение перехватит текущее FSM-состояние.
     """
     dp.message.outer_middleware(
-        MenuGuardMiddleware(menu_buttons=MAIN_MENU_BUTTONS)
+        MenuGuardMiddleware()
     )
 
 

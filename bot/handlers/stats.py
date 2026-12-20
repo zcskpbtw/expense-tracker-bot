@@ -3,7 +3,7 @@ from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 
 from bot.database.db import get_detailed_stats
-from bot.keyboards.keyboards import keyboard_stats_period
+from bot.keyboards.keyboards import keyboard_stats_period, keyboard_start
 from bot.utils.validators import format_amount
 
 router = Router(name='stats')
@@ -60,6 +60,8 @@ def _build_stats_text(stats: dict | None, period: str) -> str:
 @router.message(F.text.in_({'/stats', 'Статистика'}))
 async def stats(message: Message, state: FSMContext):
     await state.clear()
+
+    await message.answer('Раздел статистики:', reply_markup=keyboard_start())
 
     stats_data = get_detailed_stats(message.from_user.id, period='month')
     text = _build_stats_text(stats_data, 'month')
