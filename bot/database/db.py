@@ -3,6 +3,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from bot.utils.validators import format_amount
+
 # Абсолютный путь к файлу БД. Раньше здесь был относительный 'expenses.db',
 # поэтому запуск из другого каталога (systemd, планировщик, чужой cwd) создавал
 # пустую базу рядом с процессом — «все траты исчезли». Путь можно переопределить
@@ -168,7 +170,16 @@ def _migrate_schema(cur) -> None:
 
 
 ## add
-def add_expense(telegram_id, date, category_name, amount):
+def add_expense(telegram_id, date, category_name, amount) -> list[str]:
+    """
+    Сохраняет трату и проверяет месячные лимиты в той же транзакции.
+
+    Трата сохраняется всегда, даже если лимит превышен. Возвращает список
+    текстовых предупреждений о достижении 80% лимита или его превышении.
+    Лимиты проверяются за календарный месяц добавляемой траты.
+    """
+    warnings: list[str] = []
+
     with _get_cursor() as cur:
         user_id_db = _get_or_create_user(cur, telegram_id)
         category_id_db = _get_or_create_category(cur, user_id_db, category_name)
@@ -180,6 +191,51 @@ def add_expense(telegram_id, date, category_name, amount):
                                               amount)
                         VALUES (?,?,?,?)
         ''', (user_id_db, category_id_db, date, amount))
+
+        # Общий месячный лимит пользователя (может отсутствовать).
+        cur.execute('''
+                        SELECT limit_global
+                        FROM users_limits
+                        WHERE user_id = ?
+        ''', (user_id_db,))
+        limit_row = cur.fetchone()
+        global_limit = limit_row[0] if limit_row is not None else None
+
+        # Лимит выбранной категории (может отсутствовать).
+        cur.execute('''
+                        SELECT limit_category
+                        FROM users_limits_categories
+                        WHERE user_id = ? AND category_id = ?
+        ''', (user_id_db, category_id_db))
+        limit_row = cur.fetchone()
+        category_limit = limit_row[0] if limit_row is not None else None
+
+        if category_limit is not None:
+            cur.execute('''
+                            SELECT COALESCE(SUM(e.amount), 0)
+                            FROM expenses e
+                            WHERE e.user_id = ?
+                              AND e.category_id = ?
+                              AND strftime('%Y-%m', e.date) = strftime('%Y-%m', ?)
+            ''', (user_id_db, category_id_db, date))
+            category_spent = cur.fetchone()[0]
+            warning = _category_limit_warning(category_name, category_spent, category_limit)
+            if warning:
+                warnings.append(warning)
+
+        if global_limit is not None:
+            cur.execute('''
+                            SELECT COALESCE(SUM(e.amount), 0)
+                            FROM expenses e
+                            WHERE e.user_id = ?
+                              AND strftime('%Y-%m', e.date) = strftime('%Y-%m', ?)
+            ''', (user_id_db, date))
+            global_spent = cur.fetchone()[0]
+            warning = _global_limit_warning(global_spent, global_limit)
+            if warning:
+                warnings.append(warning)
+
+    return warnings
 
 
 def _get_or_create_category(cur, user_id_db, name):
@@ -277,6 +333,246 @@ def set_default_categories(telegram_id):
                             INSERT INTO categories (user_id, name) 
                             VALUES (?,?)
             ''', rows)
+
+
+## limits
+def set_global_limit(telegram_id: int, amount: float | int) -> None:
+    """Устанавливает или обновляет общий месячный лимит пользователя."""
+    with _get_cursor() as cur:
+        user_id_db = _get_or_create_user(cur, telegram_id)
+        cur.execute('''
+                        INSERT INTO users_limits (user_id, limit_global)
+                        VALUES (?, ?)
+                        ON CONFLICT(user_id) DO UPDATE SET limit_global = excluded.limit_global
+        ''', (user_id_db, amount))
+
+
+def increase_global_limit(telegram_id: int, delta: float | int) -> float | None:
+    """
+    Увеличивает существующий общий лимит на delta.
+
+    Возвращает новое значение лимита или None, если лимит не был установлен.
+    """
+    with _get_cursor() as cur:
+        cur.execute('''
+                        SELECT ul.id, ul.limit_global
+                        FROM users_limits ul
+                        JOIN users u ON u.id = ul.user_id
+                        WHERE u.telegram_id = ?
+        ''', (telegram_id,))
+        row = cur.fetchone()
+
+        if row is None or row[1] is None:
+            return None
+
+        new_limit = row[1] + delta
+        cur.execute('''
+                        UPDATE users_limits
+                        SET limit_global = ?
+                        WHERE id = ?
+        ''', (new_limit, row[0]))
+        return new_limit
+
+
+def delete_global_limit(telegram_id: int) -> bool:
+    """Удаляет общий лимит пользователя. Возвращает True, если запись была."""
+    with _get_cursor() as cur:
+        cur.execute('''
+                        DELETE FROM users_limits
+                        WHERE user_id = (SELECT id FROM users WHERE telegram_id = ?)
+        ''', (telegram_id,))
+        return cur.rowcount > 0
+
+
+def set_category_limit(telegram_id: int, category_name: str, amount: float | int) -> bool:
+    """
+    Устанавливает или обновляет месячный лимит для категории пользователя.
+
+    Возвращает True при успехе и False, если категория не найдена.
+    """
+    with _get_cursor() as cur:
+        user_id_db = _get_or_create_user(cur, telegram_id)
+        cur.execute('''
+                        SELECT id
+                        FROM categories
+                        WHERE user_id = ? AND name = ?
+        ''', (user_id_db, category_name))
+        category_row = cur.fetchone()
+
+        if category_row is None:
+            return False
+
+        cur.execute('''
+                        INSERT INTO users_limits_categories (user_id, category_id, limit_category)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(user_id, category_id) DO UPDATE SET limit_category = excluded.limit_category
+        ''', (user_id_db, category_row[0], amount))
+        return True
+
+
+def increase_category_limit(
+    telegram_id: int,
+    category_name: str,
+    delta: float | int,
+) -> float | None:
+    """
+    Увеличивает лимит выбранной категории на delta.
+
+    Возвращает новое значение лимита или None, если лимит на категорию не был задан.
+    """
+    with _get_cursor() as cur:
+        cur.execute('''
+                        SELECT ulc.id, ulc.limit_category
+                        FROM users_limits_categories ulc
+                        JOIN users u ON u.id = ulc.user_id
+                        JOIN categories c ON c.id = ulc.category_id AND c.user_id = ulc.user_id
+                        WHERE u.telegram_id = ? AND c.name = ?
+        ''', (telegram_id, category_name))
+        row = cur.fetchone()
+
+        if row is None or row[1] is None:
+            return None
+
+        new_limit = row[1] + delta
+        cur.execute('''
+                        UPDATE users_limits_categories
+                        SET limit_category = ?
+                        WHERE id = ?
+        ''', (new_limit, row[0]))
+        return new_limit
+
+
+def delete_category_limit(telegram_id: int, category_name: str) -> bool:
+    """Удаляет лимит конкретной категории. Возвращает True, если запись была."""
+    with _get_cursor() as cur:
+        cur.execute('''
+                        DELETE FROM users_limits_categories
+                        WHERE user_id = (SELECT id FROM users WHERE telegram_id = ?)
+                          AND category_id = (
+                              SELECT c.id
+                              FROM categories c
+                              JOIN users u ON u.id = c.user_id
+                              WHERE u.telegram_id = ? AND c.name = ?
+                          )
+        ''', (telegram_id, telegram_id, category_name))
+        return cur.rowcount > 0
+
+
+def get_limits_status(telegram_id: int) -> dict:
+    """
+    Возвращает статус месячных лимитов и расходов за текущий календарный месяц.
+
+    В одном подключении к БД собирает общий лимит, общую сумму трат и список
+    активных лимитов по категориям с суммой трат по каждой из них.
+    """
+    with _get_cursor() as cur:
+        cur.execute('SELECT id FROM users WHERE telegram_id = ?', (telegram_id,))
+        user_row = cur.fetchone()
+
+        if user_row is None:
+            return {
+                'global_limit': None,
+                'global_spent': 0,
+                'category_limits': [],
+            }
+
+        user_id_db = user_row[0]
+
+        cur.execute('''
+                        SELECT limit_global
+                        FROM users_limits
+                        WHERE user_id = ?
+        ''', (user_id_db,))
+        limit_row = cur.fetchone()
+        global_limit = limit_row[0] if limit_row is not None else None
+
+        cur.execute('''
+                        SELECT COALESCE(SUM(e.amount), 0)
+                        FROM expenses e
+                        WHERE e.user_id = ?
+                          AND strftime('%Y-%m', e.date) = strftime('%Y-%m', 'now', 'localtime')
+                          AND e.date <= DATE('now', 'localtime')
+        ''', (user_id_db,))
+        global_spent = cur.fetchone()[0]
+
+        cur.execute('''
+                        SELECT c.name,
+                               ulc.limit_category,
+                               COALESCE(SUM(e.amount), 0) AS spent
+                        FROM users_limits_categories ulc
+                        JOIN categories c
+                          ON c.id = ulc.category_id AND c.user_id = ulc.user_id
+                        LEFT JOIN expenses e
+                          ON e.user_id = ulc.user_id
+                         AND e.category_id = ulc.category_id
+                         AND strftime('%Y-%m', e.date) = strftime('%Y-%m', 'now', 'localtime')
+                         AND e.date <= DATE('now', 'localtime')
+                        WHERE ulc.user_id = ?
+                          AND ulc.limit_category IS NOT NULL
+                        GROUP BY ulc.id, c.name, ulc.limit_category
+                        ORDER BY c.name ASC
+        ''', (user_id_db,))
+        category_limits = [
+            {
+                'category': category_name,
+                'limit': limit_category,
+                'spent': spent or 0,
+            }
+            for category_name, limit_category, spent in cur.fetchall()
+        ]
+
+        return {
+            'global_limit': global_limit,
+            'global_spent': global_spent,
+            'category_limits': category_limits,
+        }
+
+
+def _category_limit_warning(
+    category_name: str,
+    spent: float | int,
+    limit: float | int,
+) -> str | None:
+    """Формирует предупреждение по лимиту категории или возвращает None."""
+    if spent > limit:
+        percent_text = f' ({spent / limit * 100:.1f}%)' if limit > 0 else ''
+        return (
+            f'⚠️ Превышен лимит категории «{category_name}»: потрачено '
+            f'{format_amount(spent)} из {format_amount(limit)} руб.{percent_text}. '
+            f'Перерасход: {format_amount(spent - limit)} руб.'
+        )
+
+    if limit > 0 and spent >= limit * 0.8:
+        return (
+            f'⚠️ Приближение к лимиту категории «{category_name}»: потрачено '
+            f'{format_amount(spent)} из {format_amount(limit)} руб. '
+            f'({spent / limit * 100:.1f}%). Осталось: {format_amount(limit - spent)} руб.'
+        )
+
+    return None
+
+
+def _global_limit_warning(
+    spent: float | int,
+    limit: float | int,
+) -> str | None:
+    """Формирует предупреждение по общему месячному лимиту или возвращает None."""
+    if spent > limit:
+        percent_text = f' ({spent / limit * 100:.1f}%)' if limit > 0 else ''
+        return (
+            f'⚠️ Превышен общий месячный лимит: потрачено '
+            f'{format_amount(spent)} из {format_amount(limit)} руб.{percent_text}. '
+            f'Перерасход: {format_amount(spent - limit)} руб.'
+        )
+
+    if limit > 0 and spent >= limit * 0.8:
+        return (
+            f'⚠️ Приближение к общему месячному лимиту: потрачено '
+            f'{format_amount(spent)} из {format_amount(limit)} руб. '
+            f'({spent / limit * 100:.1f}%). Осталось: {format_amount(limit - spent)} руб.'
+        )
+
+    return None
 
 
 ## stats

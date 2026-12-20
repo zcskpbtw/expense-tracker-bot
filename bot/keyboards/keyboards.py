@@ -9,6 +9,7 @@ from bot.utils.validators import format_amount
 MAIN_MENU_BUTTONS: tuple[str, ...] = (
     'Добавить трату',
     'Статистика',
+    'Лимиты',
     'График',
     'Список трат',
     'Удалить трату',
@@ -204,4 +205,110 @@ def keyboard_delete_expenses(items: list[tuple], page: int, total_pages: int) ->
         InlineKeyboardButton(text='❌ Закрыть', callback_data='del_exp_close')
     ])
 
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def keyboard_limits_main(has_global: bool, has_categories_limits: bool) -> InlineKeyboardMarkup:
+    """Inline-клавиатура главного экрана системы месячных лимитов."""
+    rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text='💰 Общий лимит', callback_data='lim_global_menu')],
+        [InlineKeyboardButton(text='📂 Лимит на категорию', callback_data='lim_cat_select')],
+    ]
+
+    if has_global or has_categories_limits:
+        rows.append([
+            InlineKeyboardButton(
+                text='➕ Увеличить лимит / Возврат',
+                callback_data='lim_inc_menu'
+            )
+        ])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def keyboard_global_limit_actions(has_global: bool) -> InlineKeyboardMarkup:
+    """Inline-клавиатура действий с общим месячным лимитом."""
+    rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text='✏️ Задать / изменить', callback_data='lim_global_set')],
+    ]
+
+    if has_global:
+        rows.append([
+            InlineKeyboardButton(
+                text='🗑 Сбросить общий лимит',
+                callback_data='lim_global_del'
+            )
+        ])
+
+    rows.append([InlineKeyboardButton(text='⬅️ Назад', callback_data='lim_back')])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def keyboard_limits_categories(categories: list[str], action_prefix: str) -> InlineKeyboardMarkup:
+    """Inline-клавиатура выбора категории: по две кнопки в ряд."""
+    rows: list[list[InlineKeyboardButton]] = []
+
+    for index in range(0, len(categories), 2):
+        pair = categories[index:index + 2]
+        rows.append([
+            InlineKeyboardButton(
+                text=category_name,
+                callback_data=f'{action_prefix}:{category_name}'
+            )
+            for category_name in pair
+        ])
+
+    rows.append([InlineKeyboardButton(text='⬅️ Назад', callback_data='lim_back')])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def keyboard_category_limit_actions(
+    category_name: str,
+    has_limit: bool,
+) -> InlineKeyboardMarkup:
+    """Inline-клавиатура действий с лимитом конкретной категории."""
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text='✏️ Задать / изменить',
+                callback_data=f'lim_cat_set:{category_name}'
+            )
+        ],
+    ]
+
+    if has_limit:
+        rows.append([
+            InlineKeyboardButton(
+                text='🗑 Сбросить лимит',
+                callback_data=f'lim_cat_del:{category_name}'
+            )
+        ])
+
+    rows.append([InlineKeyboardButton(text='⬅️ Назад', callback_data='lim_cat_select')])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def keyboard_increase_target(
+    has_global: bool,
+    limited_categories: list[str],
+) -> InlineKeyboardMarkup:
+    """Inline-клавиатура выбора лимита для увеличения."""
+    rows: list[list[InlineKeyboardButton]] = []
+
+    if has_global:
+        rows.append([
+            InlineKeyboardButton(text='💰 Общий лимит', callback_data='lim_inc_global')
+        ])
+
+    for index in range(0, len(limited_categories), 2):
+        pair = limited_categories[index:index + 2]
+        rows.append([
+            InlineKeyboardButton(
+                text=category_name,
+                callback_data=f'lim_inc_cat:{category_name}'
+            )
+            for category_name in pair
+        ])
+
+    rows.append([InlineKeyboardButton(text='⬅️ Назад', callback_data='lim_back')])
     return InlineKeyboardMarkup(inline_keyboard=rows)

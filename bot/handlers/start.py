@@ -30,6 +30,7 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
                          '/help - Помощь \n'
                          '/add - Добавить трату \n'
                          '/stats - Посмотреть статистику \n'
+                         '/limits - Месячные лимиты \n'
                          '/chart - Построить диаграмму трат \n'
                          '/list - Список трат \n'
                          '/delete - Удалить трату \n'

@@ -20,7 +20,7 @@ from bot.keyboards.keyboards import MAIN_MENU_BUTTONS
 
 # Команды, которые тоже означают «начать заново», а не «продолжить ввод».
 RESET_COMMANDS: frozenset[str] = frozenset({
-    '/start', '/help', '/add', '/stats', '/chart', '/list', '/delete', '/delete_all',
+    '/start', '/help', '/add', '/stats', '/limits', '/chart', '/list', '/delete', '/delete_all',
 })
 
 

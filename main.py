@@ -14,7 +14,17 @@ from aiogram.exceptions import TelegramNetworkError
 
 from config import bot, dp, settings
 from bot.database.db import init_db
-from bot.handlers import add_expense, chart, delete_all_expenses, delete_id_expense, fallback, list_expenses, start, stats
+from bot.handlers import (
+    add_expense,
+    chart,
+    delete_all_expenses,
+    delete_id_expense,
+    fallback,
+    limits,
+    list_expenses,
+    start,
+    stats,
+)
 from bot.keyboards.keyboards import MAIN_MENU_BUTTONS
 from bot.utils.logger import setup_logger
 from bot.middlewares.error_handler import setup_error_handler
@@ -51,6 +61,7 @@ def register_routers() -> None:
         list_expenses.router,
         delete_id_expense.router,
         delete_all_expenses.router,
+        limits.router,
         fallback.router,
     )
 

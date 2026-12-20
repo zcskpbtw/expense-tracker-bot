@@ -167,7 +167,7 @@ async def process_date(message: Message, state: FSMContext) -> None:
 
 
     try:
-        add_expense(
+        warnings = add_expense(
             telegram_id=message.from_user.id,
             date=date_str,
             category_name=category,
@@ -180,8 +180,11 @@ async def process_date(message: Message, state: FSMContext) -> None:
         return
 
     await state.clear()
-    await message.answer(f"Трата {format_amount(amount)} руб. в категории {category} успешно добавлена!",
-                         reply_markup=keyboard_start())
+    answer_text = f"Трата {format_amount(amount)} руб. в категории {category} успешно добавлена!"
+    if warnings:
+        answer_text += '\n\n' + '\n'.join(warnings)
+
+    await message.answer(answer_text, reply_markup=keyboard_start())
 
 
 ## waiting state new category
