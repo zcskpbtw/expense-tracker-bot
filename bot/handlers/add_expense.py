@@ -5,6 +5,7 @@ from aiogram.fsm.state import StatesGroup, State
 
 import sqlite3
 from datetime import date, datetime, timedelta
+from html import escape
 
 from bot.database.db import (
     add_expense,
@@ -12,6 +13,7 @@ from bot.database.db import (
     add_user_category,
     delete_category_expenses,
     set_default_categories,
+    get_user_balance,
     MAX_CATEGORIES,
 )
 from bot.keyboards.keyboards import (
@@ -167,7 +169,7 @@ async def process_date(message: Message, state: FSMContext) -> None:
 
 
     try:
-        warnings = add_expense(
+        result = add_expense(
             telegram_id=message.from_user.id,
             date=date_str,
             category_name=category,
@@ -179,12 +181,31 @@ async def process_date(message: Message, state: FSMContext) -> None:
                              reply_markup=keyboard_return())
         return
 
-    await state.clear()
-    answer_text = f"Трата {format_amount(amount)} руб. в категории {category} успешно добавлена!"
-    if warnings:
-        answer_text += '\n\n' + '\n'.join(warnings)
+    warnings = result.get('warnings') or []
+    new_balance = result.get('new_balance')
 
-    await message.answer(answer_text, reply_markup=keyboard_start())
+    await state.clear()
+    answer_text = (
+        f"Трата {format_amount(amount)} руб. в категории "
+        f"{escape(str(category), quote=False)} успешно добавлена!"
+    )
+    if warnings:
+        answer_text += '\n\n' + '\n'.join(
+            escape(str(warning), quote=False) for warning in warnings
+        )
+    if new_balance is not None:
+        if new_balance < 0:
+            answer_text += (
+                '\n\n⚠️ Внимание: баланс ушёл в минус '
+                f'(<b>{format_amount(new_balance)} руб.</b>)!'
+            )
+        else:
+            answer_text += (
+                '\n\n💳 Остаток баланса: '
+                f'<b>{format_amount(new_balance)} руб.</b>'
+            )
+
+    await message.answer(answer_text, reply_markup=keyboard_start(), parse_mode='HTML')
 
 
 ## waiting state new category
@@ -270,7 +291,12 @@ async def delete(message: Message, state: FSMContext) -> None:
     if text.strip().capitalize() == 'Да':
         if delete_category_expenses(message.from_user.id, cat_to_delete) > 0:
             await state.clear()
-            await message.answer(f'Успешно удалена категория {cat_to_delete} !',
+            answer_text = f'Успешно удалена категория {cat_to_delete} !'
+            # Баланс при массовом удалении категории не пересчитывается —
+            # предупреждаем пользователя, если учёт баланса включён.
+            if get_user_balance(message.from_user.id) is not None:
+                answer_text += '\n\nℹ️ Баланс при удалении категории не пересчитывался.'
+            await message.answer(answer_text,
                                  reply_markup=keyboard_start())
             return
         else:

@@ -4,7 +4,7 @@ from aiogram.types import Message, CallbackQuery
 from bot.keyboards.keyboards import MAIN_MENU_BUTTONS
 
 # Команды, которые принудительно сбрасывают FSM и raw_state
-RESET_COMMANDS = {'/start', '/help', '/add', '/stats', '/limits', '/chart', '/list', '/delete', '/delete_all'}
+RESET_COMMANDS = {'/start', '/help', '/add', '/stats', '/limits', '/chart', '/list', '/delete', '/delete_all', '/balance'}
 
 
 class MenuGuardMiddleware(BaseMiddleware):

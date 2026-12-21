@@ -11,6 +11,7 @@ from bot.keyboards.keyboards import (
     keyboard_delete_menu,
     keyboard_start,
 )
+from bot.utils.validators import format_amount
 
 router = Router(name='delete_id_expense')
 
@@ -154,22 +155,40 @@ async def delete_expense_item(callback: CallbackQuery) -> None:
         await callback.answer()
         return
 
-    deleted = delete_id_expense(callback.from_user.id, expense_id)
+    deleted, new_balance = delete_id_expense(callback.from_user.id, expense_id)
     if not deleted:
         await callback.answer('⚠️ Трата уже была удалена.', show_alert=True)
         return
 
+    if new_balance is not None:
+        success_toast = (
+            '✅ Трата удалена. Сумма возвращена на баланс. '
+            f'Текущий остаток составляет {format_amount(new_balance)} руб.'
+        )
+        balance_note = (
+            '\n\n💰 Сумма возвращена на баланс. '
+            f'Текущий остаток составляет <b>{format_amount(new_balance)} руб.</b>'
+        )
+    else:
+        success_toast = '✅ Трата удалена'
+        balance_note = ''
+
     text, kb = await _render_delete_view(callback.from_user.id, page=page)
     if kb is None:
+        final_text = '✅ Трата удалена. Больше трат в списке нет.' + balance_note
         try:
-            await callback.message.edit_text('✅ Трата удалена. Больше трат в списке нет.')
+            await callback.message.edit_text(final_text, parse_mode='HTML')
         except TelegramBadRequest:
             pass
-        await callback.answer('✅ Трата удалена')
+        await callback.answer(success_toast)
         return
 
     try:
-        await callback.message.edit_text(text, reply_markup=kb, parse_mode='HTML')
+        await callback.message.edit_text(
+            text + balance_note,
+            reply_markup=kb,
+            parse_mode='HTML',
+        )
     except TelegramBadRequest:
         pass
-    await callback.answer('✅ Трата удалена')
+    await callback.answer(success_toast)

@@ -2,16 +2,23 @@ from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 
-from bot.database.db import get_detailed_stats
+from bot.database.db import get_detailed_stats, get_user_balance
 from bot.keyboards.keyboards import keyboard_stats_period, keyboard_start
 from bot.utils.validators import format_amount
 
 router = Router(name='stats')
 
 
-def _build_stats_text(stats: dict | None, period: str) -> str:
+def _build_stats_text(
+    stats: dict | None,
+    period: str,
+    balance: float | None = None,
+) -> str:
     """
     Формирует текст сообщения со статистикой.
+
+    Если учёт баланса включён (balance is not None), вверху сводки выводится
+    текущий баланс пользователя.
     """
     period_titles = {
         'today': '📊 <b>Статистика за сегодня:</b>',
@@ -20,8 +27,19 @@ def _build_stats_text(stats: dict | None, period: str) -> str:
         'all': '📊 <b>Статистика за всё время:</b>',
     }
 
+    title = period_titles.get(period, '📊 <b>Статистика:</b>')
+    balance_line = (
+        f'💳 Текущий баланс: <b>{format_amount(balance)} руб.</b>'
+        if balance is not None
+        else ''
+    )
+
     if not stats:
-        return f"{period_titles.get(period, '📊 <b>Статистика:</b>')}\n\nЗа этот период трат пока нет."
+        parts = [title]
+        if balance_line:
+            parts.append(balance_line)
+        parts.append('За этот период трат пока нет.')
+        return '\n\n'.join(parts)
 
     total = stats['total_amount']
     count = stats['count']
@@ -30,7 +48,9 @@ def _build_stats_text(stats: dict | None, period: str) -> str:
     top_categories = stats['top_categories']
     prev_total = stats['prev_total']
 
-    text = period_titles.get(period, '📊 <b>Статистика:</b>')
+    text = title
+    if balance_line:
+        text += f"\n\n{balance_line}"
     text += f"\n\n💰 Потрачено: <b>{format_amount(total)} руб.</b>"
 
     if prev_total is not None and prev_total > 0:
@@ -64,7 +84,8 @@ async def stats(message: Message, state: FSMContext):
     await message.answer('Раздел статистики:', reply_markup=keyboard_start())
 
     stats_data = get_detailed_stats(message.from_user.id, period='month')
-    text = _build_stats_text(stats_data, 'month')
+    balance = get_user_balance(message.from_user.id)
+    text = _build_stats_text(stats_data, 'month', balance)
 
     await message.answer(
         text,
@@ -83,7 +104,8 @@ async def stats_period(callback: CallbackQuery):
         return
 
     stats_data = get_detailed_stats(callback.from_user.id, period=period)
-    text = _build_stats_text(stats_data, period)
+    balance = get_user_balance(callback.from_user.id)
+    text = _build_stats_text(stats_data, period, balance)
 
     try:
         await callback.message.edit_text(

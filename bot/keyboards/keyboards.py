@@ -8,6 +8,7 @@ from bot.utils.validators import format_amount
 # клавиатура и проверяет MenuGuardMiddleware, поэтому список не разъедется.
 MAIN_MENU_BUTTONS: tuple[str, ...] = (
     'Добавить трату',
+    'Баланс',
     'Список трат',
     'Статистика',
     'Лимиты',
@@ -18,12 +19,12 @@ MAIN_MENU_BUTTONS: tuple[str, ...] = (
 
 
 def keyboard_start():
-    buttons = [KeyboardButton(text=label) for label in MAIN_MENU_BUTTONS[:7]]
+    buttons = [KeyboardButton(text=label) for label in MAIN_MENU_BUTTONS[:8]]
     kb = [
-        [buttons[0]],
-        buttons[1:3],
-        buttons[3:5],
-        buttons[5:7],
+        [buttons[0], buttons[1]],
+        [buttons[2], buttons[3]],
+        [buttons[4], buttons[5]],
+        [buttons[6], buttons[7]],
     ]
     keyboard = types.ReplyKeyboardMarkup(
         keyboard=kb,
@@ -340,3 +341,35 @@ def keyboard_delete_menu() -> InlineKeyboardMarkup:
 
     builder.adjust(1)
     return builder.as_markup()
+
+
+def keyboard_balance_main(has_balance: bool) -> InlineKeyboardMarkup:
+    """
+    Inline-клавиатура главного экрана баланса.
+
+    Кнопка сброса показывается только при активном учёте баланса.
+    """
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text='➕ Пополнить баланс',
+                callback_data='bal_topup',
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text='✏️ Установить точный баланс',
+                callback_data='bal_set',
+            )
+        ],
+    ]
+
+    if has_balance:
+        rows.append([
+            InlineKeyboardButton(
+                text='🗑 Отключить / сбросить баланс',
+                callback_data='bal_reset',
+            )
+        ])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)

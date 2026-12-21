@@ -35,8 +35,11 @@ def format_amount(value: float | int) -> str:
     - Округляет до 2 знаков после запятой.
     - Убирает дробную часть, если она равна нулю (1500.0 -> '1 500').
     - Разделяет тысячи пробелом (1500 -> '1 500').
+    - Нормализует отрицательный ноль: -0.0 после округления выводится как '0'.
     """
     rounded = round(float(value), 2)
+    if rounded == 0:
+        rounded = 0.0
     if rounded.is_integer():
         return f"{int(rounded):,}".replace(",", " ")
     return f"{rounded:,.2f}".replace(",", " ")
@@ -95,42 +98,80 @@ def message_back(text):
         return True
 
 
-def parse_amount(raw: str | None) -> int:
+def parse_amount(raw_text: str, allow_zero: bool = False) -> float:
     """
-    Разбирает сумму траты из текста сообщения и проверяет её границы.
+    Разбирает сумму из текста сообщения и проверяет её границы.
 
-    Принимает целое число рублей, в том числе с пробелами внутри («1 000»).
-    Возвращает int. Если ввод пустой, не число, не положительный или больше
-    MAX_EXPENSE_AMOUNT — бросает AmountValidationError с готовым текстом ответа.
+    Принимает целое число рублей или дробную сумму с точкой/запятой
+    (не более двух знаков после разделителя), в том числе с пробелами
+    внутри («1 000», «1 000,50»). Возвращает float.
+
+    Если ввод пустой, не число, отрицательный или больше MAX_EXPENSE_AMOUNT —
+    бросает AmountValidationError с готовым текстом ответа. Ноль запрещён по
+    умолчанию (траты и пополнения строго > 0); allow_zero=True разрешает 0
+    для установки точного баланса.
     """
-    if raw is None or not raw.strip():
+    if raw_text is None or not raw_text.strip():
         raise AmountValidationError('Неверный формат записи! Отправьте число.')
 
-    # Пробелы и неразрывные пробелы пользователи ставят как разделитель тысяч.
-    cleaned = raw.strip().replace(' ', '').replace('\u00a0', '')
+    # Пробелы (включая неразрывные и табуляцию) пользователи ставят как
+    # разделитель тысяч. Убираем все пробельные символы.
+    cleaned = ''.join(raw_text.split())
 
-    # int() в Python принимает «1_000», «+5», а также юникод-цифры вроде «١٢٣».
-    # Для денежного ввода это лишняя вольность: разрешаем только ASCII-цифры.
-    if not cleaned or any(ch not in DIGITS for ch in cleaned):
+    # Десятичный разделитель — точка или запятая. Одновременно два разных
+    # разделителя (например, «1,000.50») считаем ошибкой формата.
+    if ',' in cleaned and '.' in cleaned:
         raise AmountValidationError(
-            'Ошибка! Введите целое число рублей, например 450.'
+            'Ошибка! Введите сумму числом, например 450 или 450.50.'
+        )
+    normalized = cleaned.replace(',', '.')
+
+    if normalized.count('.') > 1:
+        raise AmountValidationError(
+            'Ошибка! Введите сумму числом, например 450 или 450.50.'
         )
 
-    # Отсекаем «1e20» и строки без шансов влезть в лимит ещё до int():
-    # заведомо больше MAX_EXPENSE_AMOUNT ругать надо как «слишком много», а не как «не число».
-    if len(cleaned) > MAX_AMOUNT_DIGITS:
+    integer_part, separator, fractional_part = normalized.partition('.')
+
+    # Разрешаем только ASCII-цифры: int()/float() принимают «+5», «1_000»
+    # и юникод-цифры, которые для денежного ввода недопустимы.
+    if not integer_part or any(ch not in DIGITS for ch in integer_part):
+        raise AmountValidationError(
+            'Ошибка! Введите сумму числом, например 450 или 450.50.'
+        )
+    if separator and (
+        not fractional_part or any(ch not in DIGITS for ch in fractional_part)
+    ):
+        raise AmountValidationError(
+            'Ошибка! Введите сумму числом, например 450 или 450.50.'
+        )
+
+    if len(fractional_part) > 2:
+        raise AmountValidationError(
+            'Ошибка! Укажите не более двух знаков после запятой.'
+        )
+
+    # Отсекаем заведомо огромные числа по длине до преобразования во float.
+    # Ведущие нули не увеличивают значение: «0000000000450» — это 450.
+    significant_integer = integer_part.lstrip('0') or '0'
+    if len(significant_integer) > MAX_AMOUNT_DIGITS:
         raise AmountValidationError(
             f'Слишком большая сумма. Максимум — {MAX_EXPENSE_AMOUNT} руб. за одну трату.'
         )
 
-    amount = int(cleaned)
-
-    if amount <= 0:
-        raise AmountValidationError('Трата должна быть больше 0!')
+    number_text = significant_integer
+    if fractional_part:
+        number_text += '.' + fractional_part
+    amount = float(number_text)
 
     if amount > MAX_EXPENSE_AMOUNT:
         raise AmountValidationError(
             f'Слишком большая сумма. Максимум — {MAX_EXPENSE_AMOUNT} руб. за одну трату.'
         )
+
+    if amount == 0:
+        if allow_zero:
+            return 0.0
+        raise AmountValidationError('Сумма должна быть больше 0!')
 
     return amount

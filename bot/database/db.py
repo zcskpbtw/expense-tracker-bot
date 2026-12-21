@@ -1,3 +1,4 @@
+import math
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -79,7 +80,8 @@ def init_db():
         CREATE TABLE IF NOT EXISTS users 
         (
         id INTEGER PRIMARY KEY AUTOINCREMENT, 
-        telegram_id INTEGER UNIQUE NOT NULL 
+        telegram_id INTEGER UNIQUE NOT NULL,
+        balance REAL DEFAULT NULL
            );''')
 
         cur.execute('''
@@ -136,6 +138,14 @@ def _migrate_schema(cur) -> None:
     категорий. Здесь сначала схлопываем существующие дубли, потом создаём
     уникальный индекс — на подготовленных данных он не упадёт.
     """
+    # 0. Учёт баланса: у старых баз колонки balance ещё нет. NULL означает,
+    # что учёт выключен; числовое значение (включая 0 и отрицательное) —
+    # активный баланс. ALTER TABLE безопасно сохраняет все существующие данные.
+    cur.execute('PRAGMA table_info(users)')
+    user_columns = {row[1] for row in cur.fetchall()}
+    if 'balance' not in user_columns:
+        cur.execute('ALTER TABLE users ADD COLUMN balance REAL DEFAULT NULL')
+
     # 1. Схлопываем дубликаты: траты перевешиваем на самую раннюю категорию.
     cur.execute('''
         UPDATE expenses
@@ -169,16 +179,129 @@ def _migrate_schema(cur) -> None:
     cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_user_date ON expenses (user_id, date)')
 
 
-## add
-def add_expense(telegram_id, date, category_name, amount) -> list[str]:
-    """
-    Сохраняет трату и проверяет месячные лимиты в той же транзакции.
+## balance
+def _normalize_balance_amount(
+    value: float | int,
+    *,
+    allow_zero: bool,
+    error_message: str,
+) -> float:
+    """Проверяет денежное значение для операций с балансом."""
+    if isinstance(value, bool):
+        raise ValueError(error_message)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(error_message) from None
+    if not math.isfinite(number):
+        raise ValueError(error_message)
+    if number < 0 or (number == 0 and not allow_zero):
+        raise ValueError(error_message)
+    return number
 
-    Трата сохраняется всегда, даже если лимит превышен. Возвращает список
-    текстовых предупреждений о достижении 80% лимита или его превышении.
-    Лимиты проверяются за календарный месяц добавляемой траты.
+
+def get_user_balance(telegram_id: int) -> float | None:
+    """
+    Возвращает текущий баланс пользователя.
+
+    None означает, что учёт баланса не настроен (или пользователя ещё нет).
+    Число 0.0 и отрицательные значения — это активный баланс.
+    """
+    with _get_cursor() as cur:
+        cur.execute('SELECT balance FROM users WHERE telegram_id = ?', (telegram_id,))
+        row = cur.fetchone()
+        if row is None or row[0] is None:
+            return None
+        return float(row[0])
+
+
+def set_user_balance(telegram_id: int, amount: float | int) -> float:
+    """
+    Устанавливает точный баланс пользователя (0 или положительное число).
+
+    Значение округляется до двух знаков после запятой. Возвращает новый баланс.
+    """
+    value = _normalize_balance_amount(
+        amount,
+        allow_zero=True,
+        error_message='Баланс должен быть неотрицательным числом.',
+    )
+    with _get_cursor() as cur:
+        user_id_db = _get_or_create_user(cur, telegram_id)
+        cur.execute('''
+                        UPDATE users
+                        SET balance = ROUND(?, 2)
+                        WHERE id = ?
+                        RETURNING balance
+        ''', (value, user_id_db))
+        row = cur.fetchone()
+        if row is None or row[0] is None:
+            raise ValueError('Не удалось установить баланс пользователя.')
+        new_balance = float(row[0])
+        if not math.isfinite(new_balance):
+            raise ValueError('Итоговый баланс вне допустимого диапазона.')
+        return new_balance
+
+
+def top_up_user_balance(telegram_id: int, delta: float | int) -> float:
+    """
+    Пополняет баланс на положительную сумму delta.
+
+    Если баланс ещё не был задан (NULL), он инициализируется значением delta.
+    Возвращает новый баланс.
+    """
+    value = _normalize_balance_amount(
+        delta,
+        allow_zero=False,
+        error_message='Сумма пополнения должна быть больше 0.',
+    )
+    with _get_cursor() as cur:
+        user_id_db = _get_or_create_user(cur, telegram_id)
+        cur.execute('''
+                        UPDATE users
+                        SET balance = ROUND(COALESCE(balance, 0) + ?, 2)
+                        WHERE id = ?
+                        RETURNING balance
+        ''', (value, user_id_db))
+        row = cur.fetchone()
+        if row is None or row[0] is None:
+            raise ValueError('Не удалось пополнить баланс пользователя.')
+        new_balance = float(row[0])
+        if not math.isfinite(new_balance):
+            raise ValueError('Итоговый баланс вне допустимого диапазона.')
+        return new_balance
+
+
+def reset_user_balance(telegram_id: int) -> bool:
+    """
+    Отключает учёт баланса, сбрасывая его в NULL.
+
+    Возвращает True, если баланс был установлен и сброшен, иначе False.
+    """
+    with _get_cursor() as cur:
+        cur.execute('''
+                        UPDATE users
+                        SET balance = NULL
+                        WHERE telegram_id = ? AND balance IS NOT NULL
+        ''', (telegram_id,))
+        return cur.rowcount > 0
+
+
+## add
+def add_expense(telegram_id, date, category_name, amount) -> dict:
+    """
+    Сохраняет трату, проверяет месячные лимиты и списывает сумму с баланса.
+
+    Всё выполняется в одной транзакции. Трата сохраняется всегда, даже если
+    лимит превышен или баланс ушёл в минус. Если у пользователя включён баланс
+    (balance IS NOT NULL), его значение уменьшается на сумму траты.
+
+    Возвращает словарь:
+        {'warnings': список предупреждений о лимитах,
+         'new_balance': новый баланс (float) или None, если учёт выключен}.
     """
     warnings: list[str] = []
+    new_balance: float | None = None
 
     with _get_cursor() as cur:
         user_id_db = _get_or_create_user(cur, telegram_id)
@@ -235,7 +358,19 @@ def add_expense(telegram_id, date, category_name, amount) -> list[str]:
             if warning:
                 warnings.append(warning)
 
-    return warnings
+        # Баланс списывается в той же транзакции. NULL — учёт выключен,
+        # поэтому UPDATE просто не трогает строку и RETURNING ничего не вернёт.
+        cur.execute('''
+                        UPDATE users
+                        SET balance = ROUND(balance - ?, 2)
+                        WHERE id = ? AND balance IS NOT NULL
+                        RETURNING balance
+        ''', (amount, user_id_db))
+        balance_row = cur.fetchone()
+        if balance_row is not None and balance_row[0] is not None:
+            new_balance = float(balance_row[0])
+
+    return {'warnings': warnings, 'new_balance': new_balance}
 
 
 def _get_or_create_category(cur, user_id_db, name):
@@ -791,20 +926,53 @@ def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int = 10, 
 
 
 ## delete
-def delete_id_expense(telegram_id: int, expense_id: int) -> bool:
+def delete_id_expense(telegram_id: int, expense_id: int) -> tuple[bool, float | None]:
     """
-    Удаляет трату пользователя по ID.
-    Возвращает True, если строка была удалена, иначе False.
+    Удаляет трату пользователя по ID и возвращает её сумму на баланс.
+
+    DELETE ... RETURNING amount выполняется в той же транзакции, что и возврат
+    средств: повторный клик по той же кнопке уже не найдёт строку и не вернёт
+    деньги второй раз.
+
+    Возвращает (удалена ли трата, новый баланс или None):
+    - (False, None) — запись не найдена (или принадлежит другому пользователю);
+    - (True, None) — трата удалена, но учёт баланса выключен;
+    - (True, float) — трата удалена, сумма возвращена на баланс.
     """
     with _get_cursor() as cur:
+        cur.execute('SELECT id, balance FROM users WHERE telegram_id = ?', (telegram_id,))
+        user_row = cur.fetchone()
+        if user_row is None:
+            return False, None
+        user_id_db, current_balance = user_row
+
         cur.execute('''
-                        DELETE FROM expenses 
-                        WHERE id = ? 
-                        AND user_id = (SELECT id FROM users WHERE telegram_id = ?) 
-                        ''',(expense_id, telegram_id))
-        return cur.rowcount > 0
+                        DELETE FROM expenses
+                        WHERE id = ? AND user_id = ?
+                        RETURNING amount
+        ''', (expense_id, user_id_db))
+        row = cur.fetchone()
+        if row is None:
+            return False, None
+
+        deleted_amount = row[0] if row[0] is not None else 0
+
+        if current_balance is None:
+            return True, None
+
+        cur.execute('''
+                        UPDATE users
+                        SET balance = ROUND(balance + ?, 2)
+                        WHERE id = ?
+                        RETURNING balance
+        ''', (deleted_amount, user_id_db))
+        balance_row = cur.fetchone()
+        if balance_row is None or balance_row[0] is None:
+            return True, None
+        return True, float(balance_row[0])
 
 def delete_category_expenses(telegram_id, category):
+    """Удаляет категорию пользователя вместе с её тратами (баланс не меняется)."""
     with _get_cursor() as cur:
         cur.execute('''
                         DELETE FROM categories 
@@ -818,6 +986,7 @@ def delete_category_expenses(telegram_id, category):
         return res
 
 def delete_all_expenses(telegram_id):
+    """Удаляет все траты пользователя (баланс при этом не пересчитывается)."""
     with _get_cursor() as cur:
         cur.execute('''
                         DELETE FROM expenses 

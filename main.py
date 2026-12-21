@@ -16,6 +16,7 @@ from config import bot, dp, settings
 from bot.database.db import init_db
 from bot.handlers import (
     add_expense,
+    balance,
     chart,
     delete_all_expenses,
     delete_id_expense,
@@ -62,6 +63,7 @@ def register_routers() -> None:
         delete_id_expense.router,
         delete_all_expenses.router,
         limits.router,
+        balance.router,
         fallback.router,
     )
 

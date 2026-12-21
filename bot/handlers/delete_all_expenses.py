@@ -4,7 +4,7 @@ from aiogram.types import Message
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
-from bot.database.db import delete_all_expenses
+from bot.database.db import delete_all_expenses, get_user_balance
 from bot.keyboards.keyboards import keyboard_start, keyboard_accept
 
 
@@ -39,7 +39,14 @@ async def delete_all(message: Message, state: FSMContext):
 
     elif message.text.lower() == 'да':
         if delete_all_expenses(message.from_user.id) > 0:
-            await message.answer('Траты успешно удалены!',
+            answer_text = 'Траты успешно удалены!'
+            # Полная очистка истории не пересчитывает баланс — предупреждаем,
+            # если учёт баланса у пользователя включён.
+            if get_user_balance(message.from_user.id) is not None:
+                answer_text += (
+                    '\n\nℹ️ Текущий баланс при очистке истории не пересчитывался.'
+                )
+            await message.answer(answer_text,
                                  reply_markup=keyboard_start())
         else:
             await message.answer('Таблица трат пуста!',
