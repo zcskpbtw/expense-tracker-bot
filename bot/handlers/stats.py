@@ -83,8 +83,8 @@ async def stats(message: Message, state: FSMContext):
 
     await message.answer('Раздел статистики:', reply_markup=keyboard_start())
 
-    stats_data = get_detailed_stats(message.from_user.id, period='month')
-    balance = get_user_balance(message.from_user.id)
+    stats_data = await get_detailed_stats(message.from_user.id, period='month')
+    balance = await get_user_balance(message.from_user.id)
     text = _build_stats_text(stats_data, 'month', balance)
 
     await message.answer(
@@ -103,8 +103,8 @@ async def stats_period(callback: CallbackQuery):
         await callback.answer('Некорректный период.', show_alert=True)
         return
 
-    stats_data = get_detailed_stats(callback.from_user.id, period=period)
-    balance = get_user_balance(callback.from_user.id)
+    stats_data = await get_detailed_stats(callback.from_user.id, period=period)
+    balance = await get_user_balance(callback.from_user.id)
     text = _build_stats_text(stats_data, period, balance)
 
     try:

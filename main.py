@@ -97,7 +97,7 @@ async def main() -> None:
 
     logger.info('Telegram API: %s', settings.api_base or 'api.telegram.org (напрямую)')
 
-    init_db()
+    await init_db()
     setup_error_handler(dp)
     setup_middlewares()
     register_routers()

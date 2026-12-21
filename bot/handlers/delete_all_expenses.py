@@ -38,11 +38,11 @@ async def delete_all(message: Message, state: FSMContext):
                              reply_markup=keyboard_start())
 
     elif message.text.lower() == 'да':
-        if delete_all_expenses(message.from_user.id) > 0:
+        if await delete_all_expenses(message.from_user.id) > 0:
             answer_text = 'Траты успешно удалены!'
             # Полная очистка истории не пересчитывает баланс — предупреждаем,
             # если учёт баланса у пользователя включён.
-            if get_user_balance(message.from_user.id) is not None:
+            if await get_user_balance(message.from_user.id) is not None:
                 answer_text += (
                     '\n\nℹ️ Текущий баланс при очистке истории не пересчитывался.'
                 )

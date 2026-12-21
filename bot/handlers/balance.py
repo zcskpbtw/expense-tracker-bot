@@ -1,7 +1,7 @@
 """Учёт баланса пользователя (кошелька): экран, пополнение, установка и сброс."""
 
 import logging
-import sqlite3
+import aiosqlite
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -88,7 +88,7 @@ async def _edit_or_send(
 
 async def _show_balance(callback: CallbackQuery) -> None:
     """Перерисовывает экран баланса свежими данными из БД."""
-    balance = get_user_balance(callback.from_user.id)
+    balance = await get_user_balance(callback.from_user.id)
     await _edit_or_send(
         callback,
         _build_balance_text(balance),
@@ -106,7 +106,7 @@ async def cmd_balance(message: Message, state: FSMContext) -> None:
     # Разворачиваем нижнюю Reply-клавиатуру, если она была свёрнута
     await message.answer('💳 Раздел баланса:', reply_markup=keyboard_start())
 
-    balance = get_user_balance(message.from_user.id)
+    balance = await get_user_balance(message.from_user.id)
     await message.answer(
         _build_balance_text(balance),
         reply_markup=keyboard_balance_main(balance is not None),
@@ -148,7 +148,7 @@ async def balance_set_start(callback: CallbackQuery, state: FSMContext) -> None:
 async def balance_reset(callback: CallbackQuery, state: FSMContext) -> None:
     """Отключает учёт баланса (сбрасывает его в NULL) и обновляет экран."""
     await state.clear()
-    was_reset = reset_user_balance(callback.from_user.id)
+    was_reset = await reset_user_balance(callback.from_user.id)
     await _show_balance(callback)
     await callback.answer(
         '✅ Учёт баланса отключён.'
@@ -201,8 +201,8 @@ async def process_topup_amount(message: Message, state: FSMContext) -> None:
         return
 
     try:
-        new_balance = top_up_user_balance(message.from_user.id, amount)
-    except (sqlite3.Error, ValueError, OverflowError):
+        new_balance = await top_up_user_balance(message.from_user.id, amount)
+    except (aiosqlite.Error, ValueError, OverflowError):
         logger.exception(
             'Не удалось пополнить баланс user_id=%s', message.from_user.id
         )
@@ -235,8 +235,8 @@ async def process_set_amount(message: Message, state: FSMContext) -> None:
         return
 
     try:
-        new_balance = set_user_balance(message.from_user.id, amount)
-    except (sqlite3.Error, ValueError, OverflowError):
+        new_balance = await set_user_balance(message.from_user.id, amount)
+    except (aiosqlite.Error, ValueError, OverflowError):
         logger.exception(
             'Не удалось установить баланс user_id=%s', message.from_user.id
         )

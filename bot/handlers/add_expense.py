@@ -3,7 +3,7 @@ from aiogram.types import Message
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
-import sqlite3
+import aiosqlite
 from datetime import date, datetime, timedelta
 from html import escape
 
@@ -70,8 +70,8 @@ async def validate_text_or_cancel(message: Message, state: FSMContext) -> str | 
 async def start_add(message: Message, state: FSMContext) -> None:
     await state.clear()
 
-    categories = get_user_categories(message.from_user.id)
-    set_default_categories(message.from_user.id)
+    categories = await get_user_categories(message.from_user.id)
+    await set_default_categories(message.from_user.id)
 
     await message.answer("Выберите категорию траты:",
                          reply_markup=keyboard_categories(categories))
@@ -85,7 +85,7 @@ async def process_category(message: Message, state: FSMContext) -> None:
     if text is None:
         return
 
-    categories = get_user_categories(message.from_user.id)
+    categories = await get_user_categories(message.from_user.id)
 
     if text == 'Добавить категорию':
         if len(categories) >= MAX_CATEGORIES:
@@ -169,13 +169,13 @@ async def process_date(message: Message, state: FSMContext) -> None:
 
 
     try:
-        result = add_expense(
+        result = await add_expense(
             telegram_id=message.from_user.id,
             date=date_str,
             category_name=category,
             amount=amount
         )
-    except (sqlite3.Error, OverflowError):
+    except (aiosqlite.Error, OverflowError):
         logger.exception('Не удалось сохранить трату user_id=%s', message.from_user.id)
         await message.answer('Не получилось сохранить трату, попробуйте ещё раз позже.',
                              reply_markup=keyboard_return())
@@ -220,7 +220,7 @@ async def save_new_category(message: Message, state: FSMContext) -> None:
                              reply_markup=keyboard_return())
         return
 
-    res = add_user_category(message.from_user.id, text)
+    res = await add_user_category(message.from_user.id, text)
 
     if res == 'ok':
         await message.answer(f'Категория {text} успешно добавлена!\n\n Можете добавить трату!',
@@ -233,7 +233,7 @@ async def save_new_category(message: Message, state: FSMContext) -> None:
         await state.update_data(category=text.strip().capitalize())
         await state.set_state(AddExpenseStates.waiting_for_amount)
     elif res == 'limit':
-        categories = get_user_categories(message.from_user.id)
+        categories = await get_user_categories(message.from_user.id)
         await state.set_state(AddExpenseStates.waiting_for_category)
         await message.answer('Превышен лимит категорий!',
                              reply_markup=keyboard_categories(categories))
@@ -243,7 +243,7 @@ async def save_new_category(message: Message, state: FSMContext) -> None:
 ## delete category
 @router.message(AddExpenseStates.waiting_for_category, F.text == 'Удалить категорию')
 async def process_delete_category(message: Message, state: FSMContext) -> None:
-    categories = get_user_categories(message.from_user.id)
+    categories = await get_user_categories(message.from_user.id)
     await message.answer('Какую категорию удалить?',
                          reply_markup=keyboard_delete_categories(categories))
     await state.set_state(AddExpenseStates.waiting_delete_category)
@@ -255,7 +255,7 @@ async def delete_category(message: Message, state: FSMContext) -> None:
     if text is None:
         return
 
-    categories = get_user_categories(message.from_user.id)
+    categories = await get_user_categories(message.from_user.id)
 
     if len(categories) <= 1:
         await state.clear()
@@ -289,12 +289,12 @@ async def delete(message: Message, state: FSMContext) -> None:
         return
 
     if text.strip().capitalize() == 'Да':
-        if delete_category_expenses(message.from_user.id, cat_to_delete) > 0:
+        if await delete_category_expenses(message.from_user.id, cat_to_delete) > 0:
             await state.clear()
             answer_text = f'Успешно удалена категория {cat_to_delete} !'
             # Баланс при массовом удалении категории не пересчитывается —
             # предупреждаем пользователя, если учёт баланса включён.
-            if get_user_balance(message.from_user.id) is not None:
+            if await get_user_balance(message.from_user.id) is not None:
                 answer_text += '\n\nℹ️ Баланс при удалении категории не пересчитывался.'
             await message.answer(answer_text,
                                  reply_markup=keyboard_start())

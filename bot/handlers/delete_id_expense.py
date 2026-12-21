@@ -19,12 +19,12 @@ router = Router(name='delete_id_expense')
 async def _render_delete_view(
     telegram_id: int, page: int = 1
 ) -> tuple[str, InlineKeyboardMarkup | None]:
-    data = get_paginated_expenses(telegram_id, page=page, per_page=5, period='all')
+    data = await get_paginated_expenses(telegram_id, page=page, per_page=5, period='all')
     if data['total_count'] == 0:
         return 'У вас пока что нет трат для удаления.', None
 
     if page > data['total_pages']:
-        data = get_paginated_expenses(
+        data = await get_paginated_expenses(
             telegram_id, page=data['total_pages'], per_page=5, period='all'
         )
 
@@ -155,7 +155,7 @@ async def delete_expense_item(callback: CallbackQuery) -> None:
         await callback.answer()
         return
 
-    deleted, new_balance = delete_id_expense(callback.from_user.id, expense_id)
+    deleted, new_balance = await delete_id_expense(callback.from_user.id, expense_id)
     if not deleted:
         await callback.answer('⚠️ Трата уже была удалена.', show_alert=True)
         return

@@ -38,7 +38,7 @@ async def get_expenses(message: Message, state: FSMContext):
 
     await message.answer('Раздел списка трат:', reply_markup=keyboard_start())
 
-    data = get_paginated_expenses(telegram_id=message.from_user.id, page=1, period='all')
+    data = await get_paginated_expenses(telegram_id=message.from_user.id, page=1, period='all')
     text = _build_expenses_list_text(data, period='all')
     reply_markup = keyboard_expenses_list(page=data['page'], total_pages=data['total_pages'], period='all')
 
@@ -59,11 +59,11 @@ async def handle_list_page(callback):
         await callback.answer()
         return
 
-    data = get_paginated_expenses(telegram_id=callback.from_user.id, page=page, period=period)
+    data = await get_paginated_expenses(telegram_id=callback.from_user.id, page=page, period=period)
 
     # Если запрошенная страница больше доступных (например, после удаления трат), показываем последнюю
     if page > data['total_pages']:
-        data = get_paginated_expenses(telegram_id=callback.from_user.id, page=data['total_pages'], period=period)
+        data = await get_paginated_expenses(telegram_id=callback.from_user.id, page=data['total_pages'], period=period)
 
     text = _build_expenses_list_text(data, period=period)
     reply_markup = keyboard_expenses_list(page=data['page'], total_pages=data['total_pages'], period=period)

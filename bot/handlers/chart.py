@@ -17,7 +17,7 @@ async def send_chart(message: Message, state: FSMContext):
 
     await state.clear()
 
-    data = get_expenses_for_chart(message.from_user.id)
+    data = await get_expenses_for_chart(message.from_user.id)
 
     if not data:
         await message.answer('У вас пока нет трат для построения графика.',

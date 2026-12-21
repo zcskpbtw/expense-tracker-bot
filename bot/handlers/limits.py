@@ -163,7 +163,7 @@ async def _edit_or_send(
 
 async def _show_main(callback: CallbackQuery) -> None:
     """Перерисовывает главный экран лимитов свежими данными из БД."""
-    status = get_limits_status(callback.from_user.id)
+    status = await get_limits_status(callback.from_user.id)
     await _edit_or_send(callback, _build_limits_text(status), _main_keyboard(status))
 
 
@@ -207,7 +207,7 @@ async def cmd_limits(message: Message, state: FSMContext) -> None:
     # Разворачиваем нижнюю Reply-клавиатуру, если она была свёрнута
     await message.answer('🎯 Раздел лимитов:', reply_markup=keyboard_start())
 
-    status = get_limits_status(message.from_user.id)
+    status = await get_limits_status(message.from_user.id)
     await message.answer(
         _build_limits_text(status),
         reply_markup=_main_keyboard(status),
@@ -228,7 +228,7 @@ async def limits_back(callback: CallbackQuery, state: FSMContext) -> None:
 async def global_limit_menu(callback: CallbackQuery, state: FSMContext) -> None:
     """Показывает экран управления общим месячным лимитом."""
     await state.clear()
-    status = get_limits_status(callback.from_user.id)
+    status = await get_limits_status(callback.from_user.id)
     global_limit = status.get('global_limit')
 
     if global_limit is None:
@@ -264,7 +264,7 @@ async def global_limit_set(callback: CallbackQuery, state: FSMContext) -> None:
 async def global_limit_delete(callback: CallbackQuery, state: FSMContext) -> None:
     """Удаляет общий месячный лимит и обновляет экран."""
     await state.clear()
-    deleted = delete_global_limit(callback.from_user.id)
+    deleted = await delete_global_limit(callback.from_user.id)
     await _show_main(callback)
     await callback.answer(
         '✅ Общий лимит сброшен.' if deleted else 'Общий лимит не был установлен.'
@@ -276,7 +276,7 @@ async def global_limit_delete(callback: CallbackQuery, state: FSMContext) -> Non
 async def category_limit_select(callback: CallbackQuery, state: FSMContext) -> None:
     """Показывает список категорий для выбора лимита."""
     await state.clear()
-    categories = get_user_categories(callback.from_user.id)
+    categories = await get_user_categories(callback.from_user.id)
 
     if categories:
         text = '📂 <b>Лимит на категорию</b>\n\nВыберите категорию:'
@@ -300,11 +300,12 @@ async def category_limit_pick(callback: CallbackQuery, state: FSMContext) -> Non
     await state.clear()
     category_name = callback.data.split(':', 1)[1]
 
-    if category_name not in get_user_categories(callback.from_user.id):
+    categories = await get_user_categories(callback.from_user.id)
+    if category_name not in categories:
         await callback.answer('Категория не найдена.', show_alert=True)
         return
 
-    status = get_limits_status(callback.from_user.id)
+    status = await get_limits_status(callback.from_user.id)
     item = next(
         (
             limit_item
@@ -336,7 +337,8 @@ async def category_limit_set(callback: CallbackQuery, state: FSMContext) -> None
     await state.clear()
     category_name = callback.data.split(':', 1)[1]
 
-    if category_name not in get_user_categories(callback.from_user.id):
+    categories = await get_user_categories(callback.from_user.id)
+    if category_name not in categories:
         await callback.answer('Категория не найдена.', show_alert=True)
         return
 
@@ -356,7 +358,7 @@ async def category_limit_delete(callback: CallbackQuery, state: FSMContext) -> N
     """Удаляет лимит конкретной категории и обновляет экран."""
     await state.clear()
     category_name = callback.data.split(':', 1)[1]
-    deleted = delete_category_limit(callback.from_user.id, category_name)
+    deleted = await delete_category_limit(callback.from_user.id, category_name)
     await _show_main(callback)
     await callback.answer(
         '✅ Лимит категории сброшен.'
@@ -370,7 +372,7 @@ async def category_limit_delete(callback: CallbackQuery, state: FSMContext) -> N
 async def increase_limit_menu(callback: CallbackQuery, state: FSMContext) -> None:
     """Показывает выбор лимита для увеличения."""
     await state.clear()
-    status = get_limits_status(callback.from_user.id)
+    status = await get_limits_status(callback.from_user.id)
     has_global = status.get('global_limit') is not None
     limited_categories = [
         item['category'] for item in status.get('category_limits', [])
@@ -399,7 +401,7 @@ async def increase_limit_menu(callback: CallbackQuery, state: FSMContext) -> Non
 async def global_limit_increase_start(callback: CallbackQuery, state: FSMContext) -> None:
     """Запрашивает сумму увеличения общего лимита."""
     await state.clear()
-    status = get_limits_status(callback.from_user.id)
+    status = await get_limits_status(callback.from_user.id)
     current_limit = status.get('global_limit')
 
     if current_limit is None:
@@ -428,7 +430,7 @@ async def category_limit_increase_start(callback: CallbackQuery, state: FSMConte
     """Запрашивает сумму увеличения лимита выбранной категории."""
     await state.clear()
     category_name = callback.data.split(':', 1)[1]
-    status = get_limits_status(callback.from_user.id)
+    status = await get_limits_status(callback.from_user.id)
     item = next(
         (
             limit_item
@@ -468,7 +470,7 @@ async def process_global_amount(message: Message, state: FSMContext) -> None:
     if amount is None:
         return
 
-    set_global_limit(message.from_user.id, amount)
+    await set_global_limit(message.from_user.id, amount)
     await state.clear()
     await message.answer(
         f'✅ Общий месячный лимит установлен: <b>{format_amount(amount)} руб.</b>',
@@ -495,7 +497,7 @@ async def process_category_amount(message: Message, state: FSMContext) -> None:
     if amount is None:
         return
 
-    if not set_category_limit(message.from_user.id, category_name, amount):
+    if not await set_category_limit(message.from_user.id, category_name, amount):
         await state.clear()
         await message.answer(
             f'Не удалось установить лимит: категория «{escape(category_name)}» не найдена.',
@@ -535,7 +537,7 @@ async def process_increase_amount(message: Message, state: FSMContext) -> None:
     telegram_id = message.from_user.id
 
     if target == 'global':
-        new_limit = increase_global_limit(telegram_id, amount)
+        new_limit = await increase_global_limit(telegram_id, amount)
         if new_limit is None:
             await state.clear()
             await message.answer(
@@ -554,7 +556,7 @@ async def process_increase_amount(message: Message, state: FSMContext) -> None:
         )
         return
 
-    new_limit = increase_category_limit(telegram_id, category_name, amount)
+    new_limit = await increase_category_limit(telegram_id, category_name, amount)
     if new_limit is None:
         await state.clear()
         await message.answer(

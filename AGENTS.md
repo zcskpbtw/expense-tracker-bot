@@ -4,7 +4,7 @@
 Telegram-бот для личного учёта финансов и аналитики трат.
 - **Язык:** Python 3.11+
 - **Фреймворк:** `aiogram` 3.x (асинхронная обработка апдейтов, FSM на `MemoryStorage`).
-- **База данных:** SQLite (`expenses.db`, драйвер `sqlite3` с `PRAGMA foreign_keys = ON` и `BEGIN IMMEDIATE` для транзакционной безопасности).
+- **База данных:** SQLite (`expenses.db`, асинхронный драйвер `aiosqlite`: в `_get_cursor` — `timeout=30.0`, `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 30000` и `BEGIN IMMEDIATE` для транзакционной безопасности с `commit`/`rollback`).
 - **Графики:** `matplotlib` (бэкенд `Agg`, рендер Donut chart в буфер `BytesIO` через `asyncio.to_thread`).
 - **Конфигурация:** `python-dotenv` + `dataclass` в `config.py`.
 
@@ -16,13 +16,13 @@ Telegram-бот для личного учёта финансов и анали�
 ## 2. Структура проекта
 ```text
 expense-tracker-bot/
-├── main.py                    # Точка входа: инициализация Bot, Dispatcher, роутеров (balance — до fallback), мидлварей и polling с автоперезапуском
+├── main.py                    # Точка входа: `await init_db()`, инициализация Bot, Dispatcher, роутеров (balance — до fallback), мидлварей и polling с автоперезапуском
 ├── config.py                  # Загрузка настроек из окружения (токен бота, прокси/API URL)
 ├── bot/
 │   ├── __init__.py
 │   ├── database/
 │   │   ├── __init__.py
-│   │   └── db.py              # Схема БД (users с balance, categories, expenses, users_limits*), миграция balance и все SQL-запросы: лимиты, предупреждения, списание/возврат баланса
+│   │   └── db.py              # Схема БД (users с balance, categories, expenses, users_limits*), миграция balance и все асинхронные SQL-запросы (aiosqlite): лимиты, предупреждения, списание/возврат баланса
 │   ├── handlers/
 │   │   ├── __init__.py
 │   │   ├── start.py           # /start, регистрация пользователя, дефолтные категории, главное меню и справка (/help с /balance)
@@ -62,6 +62,8 @@ expense-tracker-bot/
 1. **Порядок подключения роутеров (`main.py`):** `start` подключается первым, `balance` — до `fallback`, `fallback` — строго последним.
 2. **Защита от зависания в FSM (`MenuGuardMiddleware`):** при нажатии кнопок из `MAIN_MENU_BUTTONS` или команд из `RESET_COMMANDS` мидлварь сбрасывает состояние (`await state.clear()`) и очищает `data['raw_state'] = None`, чтобы текущее сообщение сразу попало в целевой хендлер. При добавлении новых команд/кнопок меню обязательно обновлять списки в `keyboards.py` и `menu_guard.py` (сейчас там есть кнопка «Баланс» и команда `/balance`).
 3. **Работа с SQLite (`db.py`):**
+   - Драйвер — `aiosqlite`. **Все** функции слоя БД объявлены как `async def` (включая `init_db` и `_migrate_schema`); в `main.py` и хендлерах их вызовы обязательно выполняются через `await`. В хендлерах запрещён прямой импорт синхронного драйвера — исключения отлавливаются через `aiosqlite` (например, `aiosqlite.Error`).
+   - `_get_cursor` — асинхронный контекстный менеджер (`@asynccontextmanager`): открывает `aiosqlite.connect(DB_PATH, timeout=30.0)`, включает `PRAGMA foreign_keys = ON` и `PRAGMA busy_timeout = 30000`, выполняет `BEGIN IMMEDIATE`, коммитит при успехе и откатывает при исключении.
    - Путь к файлу БД формируется относительно `Path(__file__).resolve().parent`, а не текущей рабочей директории.
    - У пользователя может быть не более `MAX_CATEGORIES = 9` категорий.
    - В таблице `expenses` хранятся поля `(id, user_id, category_id, date, amount)` без колонки `description`; даты хранятся строго в ISO-формате `'YYYY-MM-DD'`.

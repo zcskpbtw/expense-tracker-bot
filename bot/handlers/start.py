@@ -29,7 +29,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
 
     await state.clear()
 
-    set_default_categories(message.from_user.id)
+    await set_default_categories(message.from_user.id)
 
     await message.answer('Привет! Я твой бот для учета трат, что-бы добавить трату или посмотреть статистику, жми на кнопки!\n\n'
                          'Для помощи: /help',

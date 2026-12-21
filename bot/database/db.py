@@ -1,8 +1,9 @@
 import math
 import os
-import sqlite3
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from pathlib import Path
+
+import aiosqlite
 
 from bot.utils.validators import format_amount
 
@@ -15,68 +16,66 @@ DB_DIR = BASE_DIR / 'data'
 DB_PATH = DB_DIR / 'expenses.db'
 DB_DIR.mkdir(parents=True, exist_ok=True)
 DB_NAME = Path(os.getenv('DB_PATH') or DB_PATH).resolve()
+# Единая точка подключения: DB_PATH учитывает переопределение через окружение.
+DB_PATH = DB_NAME
 
 # Лимит категорий на пользователя: правило одно для БД и для клавиатуры.
 MAX_CATEGORIES = 9
 
 # Сколько ждать освобождения блокировки, прежде чем отдать «database is locked».
-BUSY_TIMEOUT_MS = 5000
+BUSY_TIMEOUT_MS = 30000
 
 
-@contextmanager
-def _get_cursor():
+@asynccontextmanager
+async def _get_cursor():
     """
-    Открывает соединение, коммитит при успехе и откатывает при ошибке.
+    Открывает асинхронное соединение, коммитит при успехе и откатывает при ошибке.
 
-    busy_timeout обязателен: без него параллельная запись сразу падает с
-    «database is locked» вместо короткого ожидания.
+    timeout и busy_timeout обязательны: без них параллельная запись сразу падает
+    с «database is locked» вместо короткого ожидания.
     """
-    con = sqlite3.connect(DB_NAME, timeout=BUSY_TIMEOUT_MS / 1000)
-    cur = con.cursor()
-    cur.execute('PRAGMA foreign_keys = ON;')
-    cur.execute(f'PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};')
+    DB_DIR.mkdir(parents=True, exist_ok=True)
+    async with aiosqlite.connect(DB_PATH, timeout=30.0) as conn:
+        await conn.execute('PRAGMA foreign_keys = ON')
+        await conn.execute(f'PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}')
 
-    try:
-        # IMMEDIATE берёт блокировку записи сразу: проверки и INSERT не
-        # перемешиваются с параллельной записью. Открываем здесь, на свежем
-        # соединении, — внутри запроса SQLite ответит «transaction within a
-        # transaction», потому что чтение уже открыло транзакцию.
-        cur.execute('BEGIN IMMEDIATE')
-        yield cur
-        con.commit()
-    except Exception:
-        con.rollback()
-        raise
-    finally:
-        con.close()
+        try:
+            await conn.execute('BEGIN IMMEDIATE')
+            async with conn.cursor() as cur:
+                yield cur
+            await conn.commit()
+        except Exception:
+            await conn.rollback()
+            raise
 
 
-def _get_or_create_user(cur, telegram_id):
+async def _get_or_create_user(cur, telegram_id):
     """
     Возвращает внутренний id пользователя, создавая запись при первом визите.
 
     Вставка идёт через ON CONFLICT DO NOTHING: два одновременных апдейта от
     нового пользователя не должны ломать UNIQUE(telegram_id) исключением.
     """
-    cur.execute('''
+    await cur.execute('''
                         INSERT INTO users (telegram_id)
                         VALUES (?)
                         ON CONFLICT (telegram_id) DO NOTHING
             ''', (telegram_id,))
 
-    cur.execute('''
+    cursor = await cur.execute('''
                         SELECT id
                         FROM users
                         WHERE telegram_id = ?
             ''', (telegram_id,))
 
-    return cur.fetchone()[0]
+    row = await cursor.fetchone()
+    return row[0]
 
 
 ## add .bd
-def init_db():
-    with _get_cursor() as cur:
-        cur.execute('''
+async def init_db():
+    async with _get_cursor() as cur:
+        await cur.execute('''
         CREATE TABLE IF NOT EXISTS users 
         (
         id INTEGER PRIMARY KEY AUTOINCREMENT, 
@@ -84,7 +83,7 @@ def init_db():
         balance REAL DEFAULT NULL
            );''')
 
-        cur.execute('''
+        await cur.execute('''
         CREATE TABLE IF NOT EXISTS categories 
         (
         id INTEGER PRIMARY KEY AUTOINCREMENT, 
@@ -93,7 +92,7 @@ def init_db():
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE 
            );''')
 
-        cur.execute('''
+        await cur.execute('''
         CREATE TABLE IF NOT EXISTS expenses 
         (
         id INTEGER PRIMARY KEY AUTOINCREMENT, 
@@ -105,7 +104,7 @@ def init_db():
         FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE 
            );''')
 
-        cur.execute('''
+        await cur.execute('''
         CREATE TABLE IF NOT EXISTS users_limits 
         (
         id INTEGER PRIMARY KEY AUTOINCREMENT, 
@@ -114,7 +113,7 @@ def init_db():
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE 
                );''')
 
-        cur.execute('''
+        await cur.execute('''
         CREATE TABLE IF NOT EXISTS users_limits_categories 
         (
         id INTEGER PRIMARY KEY AUTOINCREMENT, 
@@ -126,10 +125,10 @@ def init_db():
         UNIQUE(user_id, category_id)
                    );''')
 
-        _migrate_schema(cur)
+        await _migrate_schema(cur)
 
 
-def _migrate_schema(cur) -> None:
+async def _migrate_schema(cur) -> None:
     """
     Доводит уже существующую БД до актуальной схемы.
 
@@ -141,13 +140,13 @@ def _migrate_schema(cur) -> None:
     # 0. Учёт баланса: у старых баз колонки balance ещё нет. NULL означает,
     # что учёт выключен; числовое значение (включая 0 и отрицательное) —
     # активный баланс. ALTER TABLE безопасно сохраняет все существующие данные.
-    cur.execute('PRAGMA table_info(users)')
-    user_columns = {row[1] for row in cur.fetchall()}
+    cursor = await cur.execute('PRAGMA table_info(users)')
+    user_columns = {row[1] for row in await cursor.fetchall()}
     if 'balance' not in user_columns:
-        cur.execute('ALTER TABLE users ADD COLUMN balance REAL DEFAULT NULL')
+        await cur.execute('ALTER TABLE users ADD COLUMN balance REAL DEFAULT NULL')
 
     # 1. Схлопываем дубликаты: траты перевешиваем на самую раннюю категорию.
-    cur.execute('''
+    await cur.execute('''
         UPDATE expenses
         SET category_id = (
             SELECT MIN(c2.id) FROM categories c2
@@ -162,25 +161,25 @@ def _migrate_schema(cur) -> None:
             SELECT MIN(id) FROM categories GROUP BY user_id, name
         )
     ''')
-    cur.execute('''
+    await cur.execute('''
         DELETE FROM categories
         WHERE id NOT IN (SELECT MIN(id) FROM categories GROUP BY user_id, name)
     ''')
 
     # 2. Теперь уникальность можно зафиксировать на уровне схемы.
-    cur.execute('''
+    await cur.execute('''
         CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_user_name
         ON categories (user_id, name)
     ''')
 
     # 3. Индексы под фактические запросы: выборки по пользователю и дате.
-    cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_user ON expenses (user_id)')
-    cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category_id)')
-    cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_user_date ON expenses (user_id, date)')
+    await cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_user ON expenses (user_id)')
+    await cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category_id)')
+    await cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_user_date ON expenses (user_id, date)')
 
 
 ## balance
-def _normalize_balance_amount(
+async def _normalize_balance_amount(
     value: float | int,
     *,
     allow_zero: bool,
@@ -200,41 +199,41 @@ def _normalize_balance_amount(
     return number
 
 
-def get_user_balance(telegram_id: int) -> float | None:
+async def get_user_balance(telegram_id: int) -> float | None:
     """
     Возвращает текущий баланс пользователя.
 
     None означает, что учёт баланса не настроен (или пользователя ещё нет).
     Число 0.0 и отрицательные значения — это активный баланс.
     """
-    with _get_cursor() as cur:
-        cur.execute('SELECT balance FROM users WHERE telegram_id = ?', (telegram_id,))
-        row = cur.fetchone()
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('SELECT balance FROM users WHERE telegram_id = ?', (telegram_id,))
+        row = await cursor.fetchone()
         if row is None or row[0] is None:
             return None
         return float(row[0])
 
 
-def set_user_balance(telegram_id: int, amount: float | int) -> float:
+async def set_user_balance(telegram_id: int, amount: float | int) -> float:
     """
     Устанавливает точный баланс пользователя (0 или положительное число).
 
     Значение округляется до двух знаков после запятой. Возвращает новый баланс.
     """
-    value = _normalize_balance_amount(
+    value = await _normalize_balance_amount(
         amount,
         allow_zero=True,
         error_message='Баланс должен быть неотрицательным числом.',
     )
-    with _get_cursor() as cur:
-        user_id_db = _get_or_create_user(cur, telegram_id)
-        cur.execute('''
+    async with _get_cursor() as cur:
+        user_id_db = await _get_or_create_user(cur, telegram_id)
+        cursor = await cur.execute('''
                         UPDATE users
                         SET balance = ROUND(?, 2)
                         WHERE id = ?
                         RETURNING balance
         ''', (value, user_id_db))
-        row = cur.fetchone()
+        row = await cursor.fetchone()
         if row is None or row[0] is None:
             raise ValueError('Не удалось установить баланс пользователя.')
         new_balance = float(row[0])
@@ -243,27 +242,27 @@ def set_user_balance(telegram_id: int, amount: float | int) -> float:
         return new_balance
 
 
-def top_up_user_balance(telegram_id: int, delta: float | int) -> float:
+async def top_up_user_balance(telegram_id: int, delta: float | int) -> float:
     """
     Пополняет баланс на положительную сумму delta.
 
     Если баланс ещё не был задан (NULL), он инициализируется значением delta.
     Возвращает новый баланс.
     """
-    value = _normalize_balance_amount(
+    value = await _normalize_balance_amount(
         delta,
         allow_zero=False,
         error_message='Сумма пополнения должна быть больше 0.',
     )
-    with _get_cursor() as cur:
-        user_id_db = _get_or_create_user(cur, telegram_id)
-        cur.execute('''
+    async with _get_cursor() as cur:
+        user_id_db = await _get_or_create_user(cur, telegram_id)
+        cursor = await cur.execute('''
                         UPDATE users
                         SET balance = ROUND(COALESCE(balance, 0) + ?, 2)
                         WHERE id = ?
                         RETURNING balance
         ''', (value, user_id_db))
-        row = cur.fetchone()
+        row = await cursor.fetchone()
         if row is None or row[0] is None:
             raise ValueError('Не удалось пополнить баланс пользователя.')
         new_balance = float(row[0])
@@ -272,23 +271,23 @@ def top_up_user_balance(telegram_id: int, delta: float | int) -> float:
         return new_balance
 
 
-def reset_user_balance(telegram_id: int) -> bool:
+async def reset_user_balance(telegram_id: int) -> bool:
     """
     Отключает учёт баланса, сбрасывая его в NULL.
 
     Возвращает True, если баланс был установлен и сброшен, иначе False.
     """
-    with _get_cursor() as cur:
-        cur.execute('''
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         UPDATE users
                         SET balance = NULL
                         WHERE telegram_id = ? AND balance IS NOT NULL
         ''', (telegram_id,))
-        return cur.rowcount > 0
+        return cursor.rowcount > 0
 
 
 ## add
-def add_expense(telegram_id, date, category_name, amount) -> dict:
+async def add_expense(telegram_id, date, category_name, amount) -> dict:
     """
     Сохраняет трату, проверяет месячные лимиты и списывает сумму с баланса.
 
@@ -303,11 +302,11 @@ def add_expense(telegram_id, date, category_name, amount) -> dict:
     warnings: list[str] = []
     new_balance: float | None = None
 
-    with _get_cursor() as cur:
-        user_id_db = _get_or_create_user(cur, telegram_id)
-        category_id_db = _get_or_create_category(cur, user_id_db, category_name)
+    async with _get_cursor() as cur:
+        user_id_db = await _get_or_create_user(cur, telegram_id)
+        category_id_db = await _get_or_create_category(cur, user_id_db, category_name)
 
-        cur.execute('''
+        await cur.execute('''
                         INSERT INTO expenses (user_id,
                                               category_id,
                                               date,
@@ -316,64 +315,64 @@ def add_expense(telegram_id, date, category_name, amount) -> dict:
         ''', (user_id_db, category_id_db, date, amount))
 
         # Общий месячный лимит пользователя (может отсутствовать).
-        cur.execute('''
+        cursor = await cur.execute('''
                         SELECT limit_global
                         FROM users_limits
                         WHERE user_id = ?
         ''', (user_id_db,))
-        limit_row = cur.fetchone()
+        limit_row = await cursor.fetchone()
         global_limit = limit_row[0] if limit_row is not None else None
 
         # Лимит выбранной категории (может отсутствовать).
-        cur.execute('''
+        cursor = await cur.execute('''
                         SELECT limit_category
                         FROM users_limits_categories
                         WHERE user_id = ? AND category_id = ?
         ''', (user_id_db, category_id_db))
-        limit_row = cur.fetchone()
+        limit_row = await cursor.fetchone()
         category_limit = limit_row[0] if limit_row is not None else None
 
         if category_limit is not None:
-            cur.execute('''
+            cursor = await cur.execute('''
                             SELECT COALESCE(SUM(e.amount), 0)
                             FROM expenses e
                             WHERE e.user_id = ?
                               AND e.category_id = ?
                               AND strftime('%Y-%m', e.date) = strftime('%Y-%m', ?)
             ''', (user_id_db, category_id_db, date))
-            category_spent = cur.fetchone()[0]
-            warning = _category_limit_warning(category_name, category_spent, category_limit)
+            category_spent = (await cursor.fetchone())[0]
+            warning = await _category_limit_warning(category_name, category_spent, category_limit)
             if warning:
                 warnings.append(warning)
 
         if global_limit is not None:
-            cur.execute('''
+            cursor = await cur.execute('''
                             SELECT COALESCE(SUM(e.amount), 0)
                             FROM expenses e
                             WHERE e.user_id = ?
                               AND strftime('%Y-%m', e.date) = strftime('%Y-%m', ?)
             ''', (user_id_db, date))
-            global_spent = cur.fetchone()[0]
-            warning = _global_limit_warning(global_spent, global_limit)
+            global_spent = (await cursor.fetchone())[0]
+            warning = await _global_limit_warning(global_spent, global_limit)
             if warning:
                 warnings.append(warning)
 
         # Баланс списывается в той же транзакции. NULL — учёт выключен,
         # поэтому UPDATE просто не трогает строку и RETURNING ничего не вернёт.
-        cur.execute('''
+        cursor = await cur.execute('''
                         UPDATE users
                         SET balance = ROUND(balance - ?, 2)
                         WHERE id = ? AND balance IS NOT NULL
                         RETURNING balance
         ''', (amount, user_id_db))
-        balance_row = cur.fetchone()
+        balance_row = await cursor.fetchone()
         if balance_row is not None and balance_row[0] is not None:
             new_balance = float(balance_row[0])
 
     return {'warnings': warnings, 'new_balance': new_balance}
 
 
-def _get_or_create_category(cur, user_id_db, name):
+async def _get_or_create_category(cur, user_id_db, name):
     """
     Возвращает id категории, создавая её при отсутствии.
 
@@ -381,22 +380,24 @@ def _get_or_create_category(cur, user_id_db, name):
     два параллельных апдейта не наплодят дубликатов, а один просто получит
     существующую строку.
     """
-    cur.execute('''
+    await cur.execute('''
                     INSERT INTO categories (user_id, name) 
                     VALUES (?,?) 
                     ON CONFLICT (user_id, name) DO NOTHING
         ''', (user_id_db, name))
 
-    cur.execute('''
+    cursor = await cur.execute('''
                     SELECT id 
                     FROM categories 
                     WHERE user_id = ? 
                     AND name = ?
         ''', (user_id_db, name))
 
-    return cur.fetchone()[0]
+    row = await cursor.fetchone()
+    return row[0]
 
-def add_user_category(telegram_id, name):
+
+async def add_user_category(telegram_id, name):
     """
     Добавляет категорию пользователю.
 
@@ -405,103 +406,105 @@ def add_user_category(telegram_id, name):
     ту же категорию, и в базу попадали дубликаты сверх лимита.
     Возвращает 'ok' | 'exists' | 'limit'.
     """
-    with _get_cursor() as cur:
+    async with _get_cursor() as cur:
         name = name.strip().capitalize()
 
-        user_id_db = _get_or_create_user(cur, telegram_id)
+        user_id_db = await _get_or_create_user(cur, telegram_id)
 
         # Транзакцию уже открыл _get_cursor() через BEGIN IMMEDIATE: блокировка
         # записи взята до первого запроса, поэтому подсчёт лимита и вставку
         # не может перемешать вторая транзакция.
-        cur.execute('''
+        cursor = await cur.execute('''
                         SELECT COUNT(*) 
                         FROM categories 
                         WHERE user_id = ?
         ''', (user_id_db,))
 
-        if cur.fetchone()[0] >= MAX_CATEGORIES:
+        count_row = await cursor.fetchone()
+        if count_row[0] >= MAX_CATEGORIES:
             return 'limit'
 
-        cur.execute('''
+        cursor = await cur.execute('''
                         INSERT INTO categories (user_id, name) 
                         VALUES (?,?) 
                         ON CONFLICT (user_id, name) DO NOTHING
         ''', (user_id_db, name))
 
         # rowcount == 0 значит, что строка уже была (сработал UNIQUE-индекс).
-        return 'ok' if cur.rowcount else 'exists'
+        return 'ok' if cursor.rowcount else 'exists'
+
 
 ## for keyboard
-def get_user_categories(telegram_id):
-    with _get_cursor() as cur:
-        cur.execute('''
+async def get_user_categories(telegram_id):
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         SELECT name 
                         FROM categories 
                         WHERE user_id = (SELECT id 
                                          FROM users 
                                          WHERE telegram_id = ?)
-        ''',(telegram_id,))
+        ''', (telegram_id,))
 
-        rows = cur.fetchall()
-        row = [row[0] for row in rows ]
+        rows = await cursor.fetchall()
+        row = [row[0] for row in rows]
 
         return row
 
 
 ## default categories
-def set_default_categories(telegram_id):
-    with _get_cursor() as cur:
-        user_id_db = _get_or_create_user(cur, telegram_id)
+async def set_default_categories(telegram_id):
+    async with _get_cursor() as cur:
+        user_id_db = await _get_or_create_user(cur, telegram_id)
 
-        cur.execute('''
+        cursor = await cur.execute('''
                         SELECT COUNT(*) 
                         FROM categories 
-                        WHERE user_id = ? 
+                        WHERE user_id = ?
         ''', (user_id_db,))
 
-        category_row = cur.fetchone()
+        category_row = await cursor.fetchone()
         if category_row[0] == 0:
 
             data = ['Продукты', 'Транспорт', 'Развлечения', 'Кафе', 'Дом']
             rows = [(user_id_db, name) for name in data]
-            cur.executemany('''
+            await cur.executemany('''
                             INSERT INTO categories (user_id, name) 
                             VALUES (?,?)
             ''', rows)
 
 
 ## limits
-def set_global_limit(telegram_id: int, amount: float | int) -> None:
+async def set_global_limit(telegram_id: int, amount: float | int) -> None:
     """Устанавливает или обновляет общий месячный лимит пользователя."""
-    with _get_cursor() as cur:
-        user_id_db = _get_or_create_user(cur, telegram_id)
-        cur.execute('''
+    async with _get_cursor() as cur:
+        user_id_db = await _get_or_create_user(cur, telegram_id)
+        await cur.execute('''
                         INSERT INTO users_limits (user_id, limit_global)
                         VALUES (?, ?)
                         ON CONFLICT(user_id) DO UPDATE SET limit_global = excluded.limit_global
         ''', (user_id_db, amount))
 
 
-def increase_global_limit(telegram_id: int, delta: float | int) -> float | None:
+async def increase_global_limit(telegram_id: int, delta: float | int) -> float | None:
     """
     Увеличивает существующий общий лимит на delta.
 
     Возвращает новое значение лимита или None, если лимит не был установлен.
     """
-    with _get_cursor() as cur:
-        cur.execute('''
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         SELECT ul.id, ul.limit_global
                         FROM users_limits ul
                         JOIN users u ON u.id = ul.user_id
                         WHERE u.telegram_id = ?
         ''', (telegram_id,))
-        row = cur.fetchone()
+        row = await cursor.fetchone()
 
         if row is None or row[1] is None:
             return None
 
         new_limit = row[1] + delta
-        cur.execute('''
+        await cur.execute('''
                         UPDATE users_limits
                         SET limit_global = ?
                         WHERE id = ?
@@ -509,35 +512,35 @@ def increase_global_limit(telegram_id: int, delta: float | int) -> float | None:
         return new_limit
 
 
-def delete_global_limit(telegram_id: int) -> bool:
+async def delete_global_limit(telegram_id: int) -> bool:
     """Удаляет общий лимит пользователя. Возвращает True, если запись была."""
-    with _get_cursor() as cur:
-        cur.execute('''
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         DELETE FROM users_limits
                         WHERE user_id = (SELECT id FROM users WHERE telegram_id = ?)
         ''', (telegram_id,))
-        return cur.rowcount > 0
+        return cursor.rowcount > 0
 
 
-def set_category_limit(telegram_id: int, category_name: str, amount: float | int) -> bool:
+async def set_category_limit(telegram_id: int, category_name: str, amount: float | int) -> bool:
     """
     Устанавливает или обновляет месячный лимит для категории пользователя.
 
     Возвращает True при успехе и False, если категория не найдена.
     """
-    with _get_cursor() as cur:
-        user_id_db = _get_or_create_user(cur, telegram_id)
-        cur.execute('''
+    async with _get_cursor() as cur:
+        user_id_db = await _get_or_create_user(cur, telegram_id)
+        cursor = await cur.execute('''
                         SELECT id
                         FROM categories
                         WHERE user_id = ? AND name = ?
         ''', (user_id_db, category_name))
-        category_row = cur.fetchone()
+        category_row = await cursor.fetchone()
 
         if category_row is None:
             return False
 
-        cur.execute('''
+        await cur.execute('''
                         INSERT INTO users_limits_categories (user_id, category_id, limit_category)
                         VALUES (?, ?, ?)
                         ON CONFLICT(user_id, category_id) DO UPDATE SET limit_category = excluded.limit_category
@@ -545,7 +548,7 @@ def set_category_limit(telegram_id: int, category_name: str, amount: float | int
         return True
 
 
-def increase_category_limit(
+async def increase_category_limit(
     telegram_id: int,
     category_name: str,
     delta: float | int,
@@ -555,21 +558,21 @@ def increase_category_limit(
 
     Возвращает новое значение лимита или None, если лимит на категорию не был задан.
     """
-    with _get_cursor() as cur:
-        cur.execute('''
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         SELECT ulc.id, ulc.limit_category
                         FROM users_limits_categories ulc
                         JOIN users u ON u.id = ulc.user_id
                         JOIN categories c ON c.id = ulc.category_id AND c.user_id = ulc.user_id
                         WHERE u.telegram_id = ? AND c.name = ?
         ''', (telegram_id, category_name))
-        row = cur.fetchone()
+        row = await cursor.fetchone()
 
         if row is None or row[1] is None:
             return None
 
         new_limit = row[1] + delta
-        cur.execute('''
+        await cur.execute('''
                         UPDATE users_limits_categories
                         SET limit_category = ?
                         WHERE id = ?
@@ -577,10 +580,10 @@ def increase_category_limit(
         return new_limit
 
 
-def delete_category_limit(telegram_id: int, category_name: str) -> bool:
+async def delete_category_limit(telegram_id: int, category_name: str) -> bool:
     """Удаляет лимит конкретной категории. Возвращает True, если запись была."""
-    with _get_cursor() as cur:
-        cur.execute('''
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         DELETE FROM users_limits_categories
                         WHERE user_id = (SELECT id FROM users WHERE telegram_id = ?)
                           AND category_id = (
@@ -590,19 +593,19 @@ def delete_category_limit(telegram_id: int, category_name: str) -> bool:
                               WHERE u.telegram_id = ? AND c.name = ?
                           )
         ''', (telegram_id, telegram_id, category_name))
-        return cur.rowcount > 0
+        return cursor.rowcount > 0
 
 
-def get_limits_status(telegram_id: int) -> dict:
+async def get_limits_status(telegram_id: int) -> dict:
     """
     Возвращает статус месячных лимитов и расходов за текущий календарный месяц.
 
     В одном подключении к БД собирает общий лимит, общую сумму трат и список
     активных лимитов по категориям с суммой трат по каждой из них.
     """
-    with _get_cursor() as cur:
-        cur.execute('SELECT id FROM users WHERE telegram_id = ?', (telegram_id,))
-        user_row = cur.fetchone()
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('SELECT id FROM users WHERE telegram_id = ?', (telegram_id,))
+        user_row = await cursor.fetchone()
 
         if user_row is None:
             return {
@@ -613,24 +616,24 @@ def get_limits_status(telegram_id: int) -> dict:
 
         user_id_db = user_row[0]
 
-        cur.execute('''
+        cursor = await cur.execute('''
                         SELECT limit_global
                         FROM users_limits
                         WHERE user_id = ?
         ''', (user_id_db,))
-        limit_row = cur.fetchone()
+        limit_row = await cursor.fetchone()
         global_limit = limit_row[0] if limit_row is not None else None
 
-        cur.execute('''
+        cursor = await cur.execute('''
                         SELECT COALESCE(SUM(e.amount), 0)
                         FROM expenses e
                         WHERE e.user_id = ?
                           AND strftime('%Y-%m', e.date) = strftime('%Y-%m', 'now', 'localtime')
                           AND e.date <= DATE('now', 'localtime')
         ''', (user_id_db,))
-        global_spent = cur.fetchone()[0]
+        global_spent = (await cursor.fetchone())[0]
 
-        cur.execute('''
+        cursor = await cur.execute('''
                         SELECT c.name,
                                ulc.limit_category,
                                COALESCE(SUM(e.amount), 0) AS spent
@@ -653,7 +656,7 @@ def get_limits_status(telegram_id: int) -> dict:
                 'limit': limit_category,
                 'spent': spent or 0,
             }
-            for category_name, limit_category, spent in cur.fetchall()
+            for category_name, limit_category, spent in await cursor.fetchall()
         ]
 
         return {
@@ -663,7 +666,7 @@ def get_limits_status(telegram_id: int) -> dict:
         }
 
 
-def _category_limit_warning(
+async def _category_limit_warning(
     category_name: str,
     spent: float | int,
     limit: float | int,
@@ -687,7 +690,7 @@ def _category_limit_warning(
     return None
 
 
-def _global_limit_warning(
+async def _global_limit_warning(
     spent: float | int,
     limit: float | int,
 ) -> str | None:
@@ -711,14 +714,14 @@ def _global_limit_warning(
 
 
 ## stats
-def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | None:
+async def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | None:
     """
     Возвращает подробную статистику за выбранный период.
     period: 'today', 'week', 'month', 'all'
     """
-    with _get_cursor() as cur:
+    async with _get_cursor() as cur:
         # Базовые условия
-        user_id = _get_or_create_user(cur, telegram_id)
+        user_id = await _get_or_create_user(cur, telegram_id)
         base_where = [f"e.user_id = {user_id}", "e.date <= DATE('now', 'localtime')"]
 
         # Определяем диапазоны дат
@@ -748,7 +751,7 @@ def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | None:
             return None
 
         # Текущий период
-        cur.execute(f'''
+        cursor = await cur.execute(f'''
             SELECT 
                 SUM(e.amount) as total,
                 COUNT(e.id) as count,
@@ -759,7 +762,7 @@ def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | None:
             JOIN categories c ON c.id = e.category_id
             WHERE {" AND ".join(current_where)}
         ''')
-        row = cur.fetchone()
+        row = await cursor.fetchone()
         if not row or row[0] is None:
             return None
 
@@ -770,7 +773,7 @@ def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | None:
         max_date = row[4]
 
         # Топ категории
-        cur.execute(f'''
+        cursor = await cur.execute(f'''
             SELECT c.name, SUM(e.amount) as sum_amt
             FROM expenses e
             JOIN categories c ON c.id = e.category_id
@@ -779,17 +782,17 @@ def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | None:
             ORDER BY sum_amt DESC
             LIMIT 3
         ''')
-        top_categories = cur.fetchall()
+        top_categories = await cursor.fetchall()
 
         # Прошлый период
         prev_total = None
         if prev_where:
-            cur.execute(f'''
+            cursor = await cur.execute(f'''
                 SELECT SUM(e.amount)
                 FROM expenses e
                 WHERE {" AND ".join(prev_where)}
             ''')
-            prev_row = cur.fetchone()
+            prev_row = await cursor.fetchone()
             if prev_row and prev_row[0] is not None:
                 prev_total = prev_row[0]
 
@@ -799,17 +802,17 @@ def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | None:
         elif period == 'week':
             avg_per_day = total_amount / 7
         elif period == 'month':
-            cur.execute("SELECT CAST(strftime('%d', 'now', 'localtime') AS INTEGER)")
-            days_in_month = cur.fetchone()[0]
+            cursor = await cur.execute("SELECT CAST(strftime('%d', 'now', 'localtime') AS INTEGER)")
+            days_in_month = (await cursor.fetchone())[0]
             avg_per_day = total_amount / max(1, days_in_month)
         elif period == 'all':
-            cur.execute('''
+            cursor = await cur.execute('''
                 SELECT 
                     julianday(DATE('now', 'localtime')) - julianday(MIN(e.date)) + 1
                 FROM expenses e
                 WHERE e.user_id = ?
             ''', (user_id,))
-            days_total = cur.fetchone()[0]
+            days_total = (await cursor.fetchone())[0]
             avg_per_day = total_amount / max(1, days_total)
 
         return {
@@ -823,9 +826,9 @@ def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | None:
 
 
 ## chart
-def get_expenses_for_chart(telegram_id):
-    with _get_cursor() as cur:
-            cur.execute('''
+async def get_expenses_for_chart(telegram_id):
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         SELECT c.name, 
                             SUM(e.amount) AS sum_amounts 
                         FROM expenses e 
@@ -835,15 +838,15 @@ def get_expenses_for_chart(telegram_id):
                         GROUP BY c.name 
                         ORDER BY sum_amounts DESC ;
             ''', (telegram_id,))
-            res = cur.fetchall()
+        res = await cursor.fetchall()
 
     return res
 
 
 ## list
-def get_list_expenses(telegram_id):
-    with _get_cursor() as cur:
-        cur.execute('''
+async def get_list_expenses(telegram_id):
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         SELECT * FROM (
                             SELECT e.id, 
                             c.name,            
@@ -858,13 +861,13 @@ def get_list_expenses(telegram_id):
                             LIMIT 10
                         )
                         ORDER BY id ASC;
-        ''',(telegram_id,))
-        res = cur.fetchall()
+        ''', (telegram_id,))
+        res = await cursor.fetchall()
 
         return res
 
 
-def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int = 10, period: str = 'all') -> dict:
+async def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int = 10, period: str = 'all') -> dict:
     """
     Возвращает траты пользователя с пагинацией и фильтром по периоду.
 
@@ -874,8 +877,8 @@ def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int = 10, 
     :param period: 'all' или 'month'
     :return: Словарь с данными для пагинации и списком трат
     """
-    with _get_cursor() as cur:
-        user_id = _get_or_create_user(cur, telegram_id)
+    async with _get_cursor() as cur:
+        user_id = await _get_or_create_user(cur, telegram_id)
 
         # Базовый запрос для подсчёта
         count_query = '''
@@ -890,8 +893,8 @@ def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int = 10, 
         if period == 'month':
             count_query += " AND strftime('%Y-%m', e.date) = strftime('%Y-%m', 'now', 'localtime')"
 
-        cur.execute(count_query, params)
-        total_count, total_sum = cur.fetchone()
+        cursor = await cur.execute(count_query, params)
+        total_count, total_sum = await cursor.fetchone()
 
         # Запрос для получения страницы
         items_query = '''
@@ -911,8 +914,8 @@ def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int = 10, 
         '''
 
         offset = (page - 1) * per_page
-        cur.execute(items_query, [telegram_id, per_page, offset])
-        items = cur.fetchall()
+        cursor = await cur.execute(items_query, [telegram_id, per_page, offset])
+        items = await cursor.fetchall()
 
         total_pages = max(1, (total_count + per_page - 1) // per_page)
 
@@ -926,7 +929,7 @@ def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int = 10, 
 
 
 ## delete
-def delete_id_expense(telegram_id: int, expense_id: int) -> tuple[bool, float | None]:
+async def delete_id_expense(telegram_id: int, expense_id: int) -> tuple[bool, float | None]:
     """
     Удаляет трату пользователя по ID и возвращает её сумму на баланс.
 
@@ -939,19 +942,19 @@ def delete_id_expense(telegram_id: int, expense_id: int) -> tuple[bool, float | 
     - (True, None) — трата удалена, но учёт баланса выключен;
     - (True, float) — трата удалена, сумма возвращена на баланс.
     """
-    with _get_cursor() as cur:
-        cur.execute('SELECT id, balance FROM users WHERE telegram_id = ?', (telegram_id,))
-        user_row = cur.fetchone()
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('SELECT id, balance FROM users WHERE telegram_id = ?', (telegram_id,))
+        user_row = await cursor.fetchone()
         if user_row is None:
             return False, None
         user_id_db, current_balance = user_row
 
-        cur.execute('''
+        cursor = await cur.execute('''
                         DELETE FROM expenses
                         WHERE id = ? AND user_id = ?
                         RETURNING amount
         ''', (expense_id, user_id_db))
-        row = cur.fetchone()
+        row = await cursor.fetchone()
         if row is None:
             return False, None
 
@@ -960,40 +963,42 @@ def delete_id_expense(telegram_id: int, expense_id: int) -> tuple[bool, float | 
         if current_balance is None:
             return True, None
 
-        cur.execute('''
+        cursor = await cur.execute('''
                         UPDATE users
                         SET balance = ROUND(balance + ?, 2)
                         WHERE id = ?
                         RETURNING balance
         ''', (deleted_amount, user_id_db))
-        balance_row = cur.fetchone()
+        balance_row = await cursor.fetchone()
         if balance_row is None or balance_row[0] is None:
             return True, None
         return True, float(balance_row[0])
 
-def delete_category_expenses(telegram_id, category):
+
+async def delete_category_expenses(telegram_id, category):
     """Удаляет категорию пользователя вместе с её тратами (баланс не меняется)."""
-    with _get_cursor() as cur:
-        cur.execute('''
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         DELETE FROM categories 
                         WHERE user_id = (SELECT id 
                                          FROM users 
                                          WHERE telegram_id =?) 
                         AND name =?
                             ''', (telegram_id, category))
-        res = cur.rowcount
+        res = cursor.rowcount
 
         return res
 
-def delete_all_expenses(telegram_id):
+
+async def delete_all_expenses(telegram_id):
     """Удаляет все траты пользователя (баланс при этом не пересчитывается)."""
-    with _get_cursor() as cur:
-        cur.execute('''
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
                         DELETE FROM expenses 
                         WHERE user_id = (SELECT id 
                                          FROM users 
                                          WHERE telegram_id =?)
-        ''',(telegram_id,))
-        res = cur.rowcount
+        ''', (telegram_id,))
+        res = cursor.rowcount
 
         return res
