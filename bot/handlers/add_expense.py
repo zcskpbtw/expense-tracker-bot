@@ -5,8 +5,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
 import aiosqlite
-from datetime import date, datetime, timedelta
+from datetime import date
 from html import escape
+import logging
 
 from bot.database.db import (
     add_expense,
@@ -40,7 +41,6 @@ from bot.utils.validators import (
     AmountValidationError,
     parse_date
 )
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +82,10 @@ async def _find_active_category(
     Находит активную категорию пользователя по id или названию.
 
     В callback_data клавиатуры попадает короткий id (или название при
-    вызове клавиатуры без id). Владелец категории всегда проверяется по
-    telegram_id, поэтому подставить чужой id нельзя.
+    вызове клавиатуры без id). Если название было обрезано под лимит
+    callback_data, допускается однозначное совпадение по префиксу.
+    Владелец категории всегда проверяется по telegram_id, поэтому
+    подставить чужой id нельзя.
     """
     categories = await get_user_categories_with_ids(telegram_id)
     payload = payload or ''
@@ -94,9 +96,20 @@ async def _find_active_category(
                 return category_id, category_name
 
     lookup = payload.casefold()
+    if not lookup:
+        return None
+
     for category_id, category_name in categories:
         if category_name.casefold() == lookup:
             return category_id, category_name
+
+    prefix_matches = [
+        (category_id, category_name)
+        for category_id, category_name in categories
+        if category_name.casefold().startswith(lookup)
+    ]
+    if len(prefix_matches) == 1:
+        return prefix_matches[0]
 
     return None
 
@@ -117,8 +130,8 @@ async def _edit_callback_message(message: Message, text: str) -> None:
 async def start_add(message: Message, state: FSMContext) -> None:
     await state.clear()
 
-    # Сначала создаём дефолтные категории, иначе самый первый /add показал бы
-    # пустую клавиатуру, а категории появились бы только после выбора.
+    # Сначала создаём дефолтные категории, и только потом читаем активные:
+    # иначе самый первый /add показал бы пустую клавиатуру.
     await set_default_categories(message.from_user.id)
     categories = await get_user_categories(message.from_user.id)
 
@@ -225,7 +238,6 @@ async def process_date(message: Message, state: FSMContext) -> None:
         return
     date_str = parsed_date.strftime('%Y-%m-%d')
 
-
     try:
         result = await add_expense(
             telegram_id=message.from_user.id,
@@ -280,12 +292,13 @@ async def save_new_category(message: Message, state: FSMContext) -> None:
 
     res = await add_user_category(message.from_user.id, text)
     normalized_name = text.strip().capitalize()
+    safe_name = escape(normalized_name, quote=False)
 
     if res == 'restored':
         # Категория уже была в архиве: дубликат не создан, прежние траты
         # остались привязанными к ней. Сразу переходим к вводу суммы.
         await message.answer(
-            f'♻️ Категория «{escape(normalized_name, quote=False)}» '
+            f'♻️ Категория «{safe_name}» '
             'восстановлена из архива (прежние траты сохранены)!',
             reply_markup=keyboard_return(),
             parse_mode='HTML',
@@ -298,8 +311,11 @@ async def save_new_category(message: Message, state: FSMContext) -> None:
         )
         await state.set_state(AddExpenseStates.waiting_for_amount)
     elif res == 'ok':
-        await message.answer(f'Категория {text} успешно добавлена!\n\n Можете добавить трату!',
-                             reply_markup=keyboard_return())
+        await message.answer(
+            f'Категория «{safe_name}» успешно добавлена!\n\n Можете добавить трату!',
+            reply_markup=keyboard_return(),
+            parse_mode='HTML',
+        )
         await state.update_data(
             category=normalized_name,
             manage_category=None,
@@ -308,8 +324,11 @@ async def save_new_category(message: Message, state: FSMContext) -> None:
         )
         await state.set_state(AddExpenseStates.waiting_for_amount)
     elif res == 'exists':
-        await message.answer(f'Категория {text} уже существует!\n\n Можете добавить трату!',
-                             reply_markup=keyboard_return())
+        await message.answer(
+            f'Категория «{safe_name}» уже существует!\n\n Можете добавить трату!',
+            reply_markup=keyboard_return(),
+            parse_mode='HTML',
+        )
         await state.update_data(
             category=normalized_name,
             manage_category=None,
@@ -515,8 +534,9 @@ async def manage_category_delete_forever(callback: CallbackQuery, state: FSMCont
     )
     await state.set_state(AddExpenseStates.waiting_confirm_delete)
 
+    safe_name = escape(category_name, quote=False)
     confirm_text = (
-        f'⚠️ Удалить категорию «{escape(category_name, quote=False)}» навсегда?\n\n'
+        f'⚠️ Удалить категорию «{safe_name}» навсегда?\n\n'
         f'Количество связанных трат: <b>{expenses_count}</b>.\n'
         'Категория и все её траты будут удалены без возможности восстановления.'
     )
@@ -528,7 +548,7 @@ async def manage_category_delete_forever(callback: CallbackQuery, state: FSMCont
 
     await _edit_callback_message(
         callback.message,
-        f'🗑 Категория «{escape(category_name, quote=False)}»: удаление навсегда.\n\n'
+        f'🗑 Категория «{safe_name}»: удаление навсегда.\n\n'
         'Подтвердите действие в сообщении ниже.',
     )
     await callback.message.answer(

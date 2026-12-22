@@ -1,3 +1,5 @@
+from html import escape
+
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -18,7 +20,7 @@ def _build_stats_text(
     Формирует текст сообщения со статистикой.
 
     Если учёт баланса включён (balance is not None), вверху сводки выводится
-    текущий баланс пользователя.
+    текущий баланс пользователя. Названия категорий экранируются для HTML.
     """
     period_titles = {
         'today': '📊 <b>Статистика за сегодня:</b>',
@@ -62,16 +64,19 @@ def _build_stats_text(
         else:
             text += f"\n➖ Столько же, сколько за прошлый период"
 
+    safe_max_cat = escape(str(max_cat), quote=False)
+    safe_max_date = escape(str(max_date), quote=False)
     text += f"\n🧾 Количество трат: <b>{count}</b>"
     text += f"\n📅 В среднем в день: <b>{format_amount(avg_per_day)} руб.</b>"
-    text += f"\n🔥 Максимальная трата: <b>{format_amount(max_amt)} руб.</b> — {max_cat} ({max_date})"
+    text += f"\n🔥 Максимальная трата: <b>{format_amount(max_amt)} руб.</b> — {safe_max_cat} ({safe_max_date})"
 
     text += "\n\n🏆 <b>Топ категории:</b>"
     for cat_name, cat_sum in top_categories:
+        safe_cat_name = escape(str(cat_name), quote=False)
         pct = (cat_sum / total) * 100 if total > 0 else 0
         bar_filled = max(1, round(pct / 12.5)) if cat_sum > 0 else 0  # 8 символов = 100%
         bar = '▓' * bar_filled + '░' * (8 - bar_filled)
-        text += f"\n{cat_name} — {format_amount(cat_sum)} руб. ({pct:.1f}%) {bar}"
+        text += f"\n{safe_cat_name} — {format_amount(cat_sum)} руб. ({pct:.1f}%) {bar}"
 
     return text
 

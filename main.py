@@ -10,6 +10,7 @@ import asyncio
 import logging
 import sys
 
+from aiogram import F
 from aiogram.exceptions import TelegramNetworkError
 
 from config import bot, dp, settings
@@ -36,6 +37,18 @@ logger = logging.getLogger(__name__)
 POLLING_TIMEOUT = 10
 # Паузы между перезапусками polling после сетевых ошибок (последняя повторяется).
 RESTART_DELAYS = (1, 2, 5, 10, 30)
+
+
+def setup_chat_filters() -> None:
+    """
+    Обрабатывает сообщения и нажатия кнопок только в личных чатах.
+
+    Фильтр стоит на самом диспетчере, поэтому апдейты из групп и каналов
+    отсекаются до роутеров, FSM и обращения к базе данных. Для callback_query
+    чат берётся из сообщения, к которому прикреплена inline-кнопка.
+    """
+    dp.message.filter(F.chat.type == 'private')
+    dp.callback_query.filter(F.message.chat.type == 'private')
 
 
 def setup_middlewares() -> None:
@@ -109,6 +122,11 @@ async def main() -> None:
     finally:
         await bot.session.close()
         logger.info('Бот остановлен, сессия закрыта')
+
+
+# Фильтр личных чатов применяется сразу при импорте main.py, чтобы диспетчер
+# был настроен до регистрации роутеров и запуска polling.
+setup_chat_filters()
 
 
 if __name__ == '__main__':

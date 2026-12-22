@@ -1,3 +1,5 @@
+from html import escape
+
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
@@ -9,10 +11,15 @@ from bot.utils.validators import format_amount
 
 router = Router(name='list')
 
+VALID_PERIODS = {'all', 'month'}
+
 
 def _build_expenses_list_text(data: dict, period: str) -> str:
     """
     Формирует текст сообщения со списком трат.
+
+    Названия категорий и даты приходят из пользовательских данных, поэтому
+    экранируются перед вставкой в HTML-разметку Telegram.
     """
     if period == 'all':
         header = '📋 <b>Все траты:</b>'
@@ -27,7 +34,12 @@ def _build_expenses_list_text(data: dict, period: str) -> str:
 
     start_idx = (data['page'] - 1) * 10 + 1
     for idx, (exp_id, category, amount, date) in enumerate(data['items'], start=start_idx):
-        text += f"{idx}. <b>{category}</b> — {format_amount(amount)} руб. <i>({date})</i>\n"
+        safe_category = escape(str(category), quote=False)
+        safe_date = escape(str(date), quote=False)
+        text += (
+            f"{idx}. <b>{safe_category}</b> — {format_amount(amount)} руб. "
+            f"<i>({safe_date})</i>\n"
+        )
 
     return text
 
@@ -54,10 +66,13 @@ async def handle_list_noop(callback):
 async def handle_list_page(callback):
     try:
         _, period, page_str = callback.data.split(':')
-        page = int(page_str)
-    except (ValueError, IndexError):
+        page = max(1, int(page_str))
+    except (ValueError, IndexError, AttributeError):
         await callback.answer()
         return
+
+    if period not in VALID_PERIODS:
+        period = 'all'
 
     data = await get_paginated_expenses(telegram_id=callback.from_user.id, page=page, period=period)
 

@@ -118,7 +118,7 @@ def _build_limits_text(status: dict) -> str:
         lines.append('Пока не установлены.')
     else:
         for item in category_limits:
-            category_name = escape(str(item.get('category', '')))
+            category_name = escape(str(item.get('category', '')), quote=False)
             limit = item.get('limit')
             spent = item.get('spent', 0) or 0
             lines.append('')
@@ -137,6 +137,25 @@ def _main_keyboard(status: dict) -> InlineKeyboardMarkup:
         status.get('global_limit') is not None,
         bool(status.get('category_limits')),
     )
+
+
+def _resolve_category_name(payload: str, categories: list[str]) -> str | None:
+    """
+    Находит категорию по значению из callback_data.
+
+    Сначала ищется точное совпадение. Если название в callback_data было
+    обрезано по границе символа UTF-8 под лимит 64 байта, ищется категория,
+    название которой начинается с payload. Неоднозначный префикс отклоняется.
+    """
+    if not payload:
+        return None
+    if payload in categories:
+        return payload
+
+    prefix_matches = [name for name in categories if name.startswith(payload)]
+    if len(prefix_matches) == 1:
+        return prefix_matches[0]
+    return None
 
 
 async def _edit_or_send(
@@ -298,10 +317,11 @@ async def category_limit_select(callback: CallbackQuery, state: FSMContext) -> N
 async def category_limit_pick(callback: CallbackQuery, state: FSMContext) -> None:
     """Показывает экран управления лимитом выбранной категории."""
     await state.clear()
-    category_name = callback.data.split(':', 1)[1]
+    payload = callback.data.split(':', 1)[1]
 
     categories = await get_user_categories(callback.from_user.id)
-    if category_name not in categories:
+    category_name = _resolve_category_name(payload, categories)
+    if category_name is None:
         await callback.answer('Категория не найдена.', show_alert=True)
         return
 
@@ -315,7 +335,7 @@ async def category_limit_pick(callback: CallbackQuery, state: FSMContext) -> Non
         None,
     )
 
-    title = f'📂 <b>{escape(category_name)}</b>'
+    title = f'📂 <b>{escape(category_name, quote=False)}</b>'
     if item is None:
         text = f'{title}\n\nЛимит не установлен.'
         has_limit = False
@@ -335,18 +355,19 @@ async def category_limit_pick(callback: CallbackQuery, state: FSMContext) -> Non
 async def category_limit_set(callback: CallbackQuery, state: FSMContext) -> None:
     """Запрашивает сумму месячного лимита для выбранной категории."""
     await state.clear()
-    category_name = callback.data.split(':', 1)[1]
+    payload = callback.data.split(':', 1)[1]
 
     categories = await get_user_categories(callback.from_user.id)
-    if category_name not in categories:
+    category_name = _resolve_category_name(payload, categories)
+    if category_name is None:
         await callback.answer('Категория не найдена.', show_alert=True)
         return
 
     await state.update_data(category=category_name)
     await state.set_state(LimitsStates.waiting_category_amount)
     await callback.message.answer(
-        f'Введите сумму месячного лимита для категории «{escape(category_name)}» '
-        'в рублях (целое число):',
+        f'Введите сумму месячного лимита для категории '
+        f'«{escape(category_name, quote=False)}» в рублях (целое число):',
         reply_markup=keyboard_return(),
         parse_mode='HTML',
     )
@@ -357,7 +378,14 @@ async def category_limit_set(callback: CallbackQuery, state: FSMContext) -> None
 async def category_limit_delete(callback: CallbackQuery, state: FSMContext) -> None:
     """Удаляет лимит конкретной категории и обновляет экран."""
     await state.clear()
-    category_name = callback.data.split(':', 1)[1]
+    payload = callback.data.split(':', 1)[1]
+
+    categories = await get_user_categories(callback.from_user.id)
+    category_name = _resolve_category_name(payload, categories)
+    if category_name is None:
+        await callback.answer('Категория не найдена.', show_alert=True)
+        return
+
     deleted = await delete_category_limit(callback.from_user.id, category_name)
     await _show_main(callback)
     await callback.answer(
@@ -429,18 +457,21 @@ async def global_limit_increase_start(callback: CallbackQuery, state: FSMContext
 async def category_limit_increase_start(callback: CallbackQuery, state: FSMContext) -> None:
     """Запрашивает сумму увеличения лимита выбранной категории."""
     await state.clear()
-    category_name = callback.data.split(':', 1)[1]
+    payload = callback.data.split(':', 1)[1]
     status = await get_limits_status(callback.from_user.id)
+    category_limits = status.get('category_limits', [])
+    limited_categories = [item['category'] for item in category_limits]
+    category_name = _resolve_category_name(payload, limited_categories)
     item = next(
         (
             limit_item
-            for limit_item in status.get('category_limits', [])
+            for limit_item in category_limits
             if limit_item.get('category') == category_name
         ),
         None,
     )
 
-    if item is None:
+    if category_name is None or item is None:
         await callback.answer(
             'Лимит на эту категорию не установлен.',
             show_alert=True,
@@ -453,7 +484,8 @@ async def category_limit_increase_start(callback: CallbackQuery, state: FSMConte
     )
     await state.set_state(LimitsStates.waiting_increase_amount)
     await callback.message.answer(
-        f'На сколько рублей увеличить лимит категории «{escape(category_name)}»?\n'
+        f'На сколько рублей увеличить лимит категории '
+        f'«{escape(category_name, quote=False)}»?\n'
         f'Текущий лимит: {format_amount(item["limit"])} руб.\n\n'
         'Введите сумму прибавки или возврата:',
         reply_markup=keyboard_return(),
@@ -500,7 +532,8 @@ async def process_category_amount(message: Message, state: FSMContext) -> None:
     if not await set_category_limit(message.from_user.id, category_name, amount):
         await state.clear()
         await message.answer(
-            f'Не удалось установить лимит: категория «{escape(category_name)}» не найдена.',
+            f'Не удалось установить лимит: категория '
+            f'«{escape(str(category_name), quote=False)}» не найдена.',
             reply_markup=keyboard_start(),
             parse_mode='HTML',
         )
@@ -508,7 +541,7 @@ async def process_category_amount(message: Message, state: FSMContext) -> None:
 
     await state.clear()
     await message.answer(
-        f'✅ Лимит по категории «{escape(category_name)}» установлен: '
+        f'✅ Лимит по категории «{escape(str(category_name), quote=False)}» установлен: '
         f'<b>{format_amount(amount)} руб.</b>',
         reply_markup=keyboard_start(),
         parse_mode='HTML',
@@ -560,7 +593,8 @@ async def process_increase_amount(message: Message, state: FSMContext) -> None:
     if new_limit is None:
         await state.clear()
         await message.answer(
-            f'Не удалось увеличить лимит категории «{escape(category_name)}»: '
+            f'Не удалось увеличить лимит категории '
+            f'«{escape(str(category_name), quote=False)}»: '
             'он не установлен (возможно, был сброшен).',
             reply_markup=keyboard_start(),
             parse_mode='HTML',
@@ -569,7 +603,7 @@ async def process_increase_amount(message: Message, state: FSMContext) -> None:
 
     await state.clear()
     await message.answer(
-        f'✅ Лимит категории «{escape(category_name)}» увеличен на '
+        f'✅ Лимит категории «{escape(str(category_name), quote=False)}» увеличен на '
         f'<b>{format_amount(amount)} руб.</b>\n'
         f'Новый лимит: <b>{format_amount(new_limit)} руб.</b>',
         reply_markup=keyboard_start(),

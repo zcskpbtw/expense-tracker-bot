@@ -17,13 +17,41 @@ MAIN_MENU_BUTTONS: tuple[str, ...] = (
     'Помощь',
 )
 
-# Короткие callback-префиксы управления категорией. Они намеренно короткие,
-# чтобы callback_data с длинным названием категории укладывалась в лимит
-# Telegram в 64 байта UTF-8. В обработчике поддерживаются и id категории,
-# и название (для обратной совместимости вызовов клавиатуры).
+# Telegram ограничивает callback_data 64 байтами UTF-8. Название категории
+# может быть длиннее (например, 20 эмодзи — это до 80 байт), поэтому все
+# callback-данные с названиями строятся через fit_callback_data().
+MAX_CALLBACK_DATA_BYTES = 64
+
+# Короткие callback-префиксы управления категорией. В обработчике
+# поддерживаются и id категории, и название (для обратной совместимости).
 CATEGORY_MANAGE_ARCHIVE_PREFIX = 'cma:'
 CATEGORY_MANAGE_DELETE_PREFIX = 'cmd:'
 CATEGORY_MANAGE_CANCEL_DATA = 'cmc'
+
+
+def truncate_utf8(text: str, max_bytes: int) -> str:
+    """Обрезает строку до max_bytes байт UTF-8, не разрывая символ."""
+    if max_bytes <= 0:
+        return ''
+    encoded = text.encode('utf-8')
+    if len(encoded) <= max_bytes:
+        return text
+    # errors='ignore' отбрасывает неполный многобайтовый символ на границе.
+    return encoded[:max_bytes].decode('utf-8', errors='ignore')
+
+
+def fit_callback_data(prefix: str, payload: str) -> str:
+    """
+    Склеивает префикс и payload, гарантированно укладываясь в 64 байта UTF-8.
+
+    Если данных слишком много, обрезается только payload по границе символа.
+    Префикс должен быть коротким и не обрезается.
+    """
+    prefix_bytes = len(prefix.encode('utf-8'))
+    available = MAX_CALLBACK_DATA_BYTES - prefix_bytes
+    if available <= 0:
+        raise ValueError('Префикс callback_data не может занимать 64 байта и более.')
+    return prefix + truncate_utf8(str(payload), available)
 
 
 def keyboard_start():
@@ -122,23 +150,26 @@ def keyboard_category_manage_action(
     """
     Inline-выбор действия с категорией при добавлении траты.
 
-    По умолчанию в callback_data кладётся короткий префикс и название.
-    Если передан category_id, используется он — так длина callback_data
-    гарантированно остаётся маленькой даже для названий из эмодзи/длинных
-    символов. Название при этом остаётся основным параметром API.
+    Если передан category_id, в callback_data кладётся именно он — это самый
+    короткий и однозначный вариант. Без id используется название, безопасно
+    обрезанное по границе символа UTF-8 под лимит Telegram в 64 байта.
     """
     payload = str(category_id) if category_id is not None else category_name
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
                 text='📦 В архив (сохранить траты)',
-                callback_data=f'{CATEGORY_MANAGE_ARCHIVE_PREFIX}{payload}',
+                callback_data=fit_callback_data(
+                    CATEGORY_MANAGE_ARCHIVE_PREFIX, payload
+                ),
             )
         ],
         [
             InlineKeyboardButton(
                 text='🗑 Удалить навсегда (с тратами)',
-                callback_data=f'{CATEGORY_MANAGE_DELETE_PREFIX}{payload}',
+                callback_data=fit_callback_data(
+                    CATEGORY_MANAGE_DELETE_PREFIX, payload
+                ),
             )
         ],
         [
@@ -297,7 +328,13 @@ def keyboard_global_limit_actions(has_global: bool) -> InlineKeyboardMarkup:
 
 
 def keyboard_limits_categories(categories: list[str], action_prefix: str) -> InlineKeyboardMarkup:
-    """Inline-клавиатура выбора категории: по две кнопки в ряд."""
+    """
+    Inline-клавиатура выбора категории: по две кнопки в ряд.
+
+    Название в callback_data обрезается по границе символа UTF-8, чтобы
+    данные не превышали 64 байта даже для длинных эмодзи-названий.
+    Обработчик находит категорию по полному имени или однозначному префиксу.
+    """
     rows: list[list[InlineKeyboardButton]] = []
 
     for index in range(0, len(categories), 2):
@@ -305,7 +342,9 @@ def keyboard_limits_categories(categories: list[str], action_prefix: str) -> Inl
         rows.append([
             InlineKeyboardButton(
                 text=category_name,
-                callback_data=f'{action_prefix}:{category_name}',
+                callback_data=fit_callback_data(
+                    f'{action_prefix}:', category_name
+                ),
             )
             for category_name in pair
         ])
@@ -323,7 +362,7 @@ def keyboard_category_limit_actions(
         [
             InlineKeyboardButton(
                 text='✏️ Задать / изменить',
-                callback_data=f'lim_cat_set:{category_name}',
+                callback_data=fit_callback_data('lim_cat_set:', category_name),
             )
         ],
     ]
@@ -332,7 +371,7 @@ def keyboard_category_limit_actions(
         rows.append([
             InlineKeyboardButton(
                 text='🗑 Сбросить лимит',
-                callback_data=f'lim_cat_del:{category_name}',
+                callback_data=fit_callback_data('lim_cat_del:', category_name),
             )
         ])
 
@@ -357,7 +396,7 @@ def keyboard_increase_target(
         rows.append([
             InlineKeyboardButton(
                 text=category_name,
-                callback_data=f'lim_inc_cat:{category_name}',
+                callback_data=fit_callback_data('lim_inc_cat:', category_name),
             )
             for category_name in pair
         ])
