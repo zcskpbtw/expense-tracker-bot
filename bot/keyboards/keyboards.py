@@ -17,6 +17,14 @@ MAIN_MENU_BUTTONS: tuple[str, ...] = (
     'Помощь',
 )
 
+# Короткие callback-префиксы управления категорией. Они намеренно короткие,
+# чтобы callback_data с длинным названием категории укладывалась в лимит
+# Telegram в 64 байта UTF-8. В обработчике поддерживаются и id категории,
+# и название (для обратной совместимости вызовов клавиатуры).
+CATEGORY_MANAGE_ARCHIVE_PREFIX = 'cma:'
+CATEGORY_MANAGE_DELETE_PREFIX = 'cmd:'
+CATEGORY_MANAGE_CANCEL_DATA = 'cmc'
+
 
 def keyboard_start():
     buttons = [KeyboardButton(text=label) for label in MAIN_MENU_BUTTONS[:8]]
@@ -105,6 +113,42 @@ def keyboard_delete_categories(categories: list[str]):
     builder.row(KeyboardButton(text='Отмена'))
 
     return builder.as_markup(resize_keyboard=True)
+
+
+def keyboard_category_manage_action(
+    category_name: str,
+    category_id: int | None = None,
+) -> InlineKeyboardMarkup:
+    """
+    Inline-выбор действия с категорией при добавлении траты.
+
+    По умолчанию в callback_data кладётся короткий префикс и название.
+    Если передан category_id, используется он — так длина callback_data
+    гарантированно остаётся маленькой даже для названий из эмодзи/длинных
+    символов. Название при этом остаётся основным параметром API.
+    """
+    payload = str(category_id) if category_id is not None else category_name
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text='📦 В архив (сохранить траты)',
+                callback_data=f'{CATEGORY_MANAGE_ARCHIVE_PREFIX}{payload}',
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text='🗑 Удалить навсегда (с тратами)',
+                callback_data=f'{CATEGORY_MANAGE_DELETE_PREFIX}{payload}',
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text='⬅️ Отмена',
+                callback_data=CATEGORY_MANAGE_CANCEL_DATA,
+            )
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def keyboard_stats_period(active_period: str = 'month') -> InlineKeyboardMarkup:

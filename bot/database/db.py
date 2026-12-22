@@ -19,7 +19,7 @@ DB_NAME = Path(os.getenv('DB_PATH') or DB_PATH).resolve()
 # Единая точка подключения: DB_PATH учитывает переопределение через окружение.
 DB_PATH = DB_NAME
 
-# Лимит категорий на пользователя: правило одно для БД и для клавиатуры.
+# Лимит активных категорий на пользователя: правило одно для БД и клавиатуры.
 MAX_CATEGORIES = 9
 
 # Сколько ждать освобождения блокировки, прежде чем отдать «database is locked».
@@ -89,6 +89,7 @@ async def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT, 
         user_id INTEGER NOT NULL, 
         name TEXT NOT NULL, 
+        is_archived INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE 
            );''')
 
@@ -145,6 +146,16 @@ async def _migrate_schema(cur) -> None:
     if 'balance' not in user_columns:
         await cur.execute('ALTER TABLE users ADD COLUMN balance REAL DEFAULT NULL')
 
+    # 0.1. Мягкое архивирование категорий: у старых баз колонки is_archived
+    # ещё нет. Все существующие категории после миграции остаются активными.
+    cursor = await cur.execute('PRAGMA table_info(categories)')
+    category_columns = {row[1] for row in await cursor.fetchall()}
+    if 'is_archived' not in category_columns:
+        await cur.execute(
+            'ALTER TABLE categories '
+            'ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0'
+        )
+
     # 1. Схлопываем дубликаты: траты перевешиваем на самую раннюю категорию.
     await cur.execute('''
         UPDATE expenses
@@ -176,6 +187,10 @@ async def _migrate_schema(cur) -> None:
     await cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_user ON expenses (user_id)')
     await cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category_id)')
     await cur.execute('CREATE INDEX IF NOT EXISTS idx_expenses_user_date ON expenses (user_id, date)')
+    await cur.execute('''
+        CREATE INDEX IF NOT EXISTS idx_categories_user_archived
+        ON categories (user_id, is_archived)
+    ''')
 
 
 ## balance
@@ -399,30 +414,75 @@ async def _get_or_create_category(cur, user_id_db, name):
 
 async def add_user_category(telegram_id, name):
     """
-    Добавляет категорию пользователю.
+    Добавляет категорию пользователю или восстанавливает её из архива.
 
     Проверки и вставка идут атомарно внутри одной транзакции: раньше между
     SELECT COUNT и INSERT другой апдейт мог занять последний слот или создать
     ту же категорию, и в базу попадали дубликаты сверх лимита.
-    Возвращает 'ok' | 'exists' | 'limit'.
+
+    Лимит MAX_CATEGORIES считается только по активным категориям
+    (is_archived = 0). Если среди архивных уже есть категория с таким же
+    названием (без учёта регистра), дубликат не создаётся: категория
+    восстанавливается, а все её прежние траты остаются привязанными к ней.
+
+    Возвращает 'ok' | 'exists' | 'limit' | 'restored'.
     """
     async with _get_cursor() as cur:
         name = name.strip().capitalize()
+        lookup_name = name.lower()
 
         user_id_db = await _get_or_create_user(cur, telegram_id)
 
         # Транзакцию уже открыл _get_cursor() через BEGIN IMMEDIATE: блокировка
-        # записи взята до первого запроса, поэтому подсчёт лимита и вставку
-        # не может перемешать вторая транзакция.
+        # записи взята до первого запроса, поэтому подсчёт лимита, поиск
+        # архивной категории и вставку не может перемешать вторая транзакция.
         cursor = await cur.execute('''
-                        SELECT COUNT(*) 
-                        FROM categories 
+                        SELECT id, name, is_archived
+                        FROM categories
                         WHERE user_id = ?
+                        ORDER BY id ASC
         ''', (user_id_db,))
+        category_rows = await cursor.fetchall()
 
+        # Активная категория с тем же названием (без учёта регистра) —
+        # это дубликат, как и раньше.
+        active_match = next(
+            (
+                row
+                for row in category_rows
+                if not row[2] and row[1].lower() == lookup_name
+            ),
+            None,
+        )
+        if active_match is not None:
+            return 'exists'
+
+        cursor = await cur.execute('''
+                        SELECT COUNT(*)
+                        FROM categories
+                        WHERE user_id = ? AND is_archived = 0
+        ''', (user_id_db,))
         count_row = await cursor.fetchone()
         if count_row[0] >= MAX_CATEGORIES:
             return 'limit'
+
+        # Архивная категория с тем же названием: не плодим дубликат,
+        # а возвращаем её в активные. Траты и история остаются на месте.
+        archived_match = next(
+            (
+                row
+                for row in category_rows
+                if row[2] and row[1].lower() == lookup_name
+            ),
+            None,
+        )
+        if archived_match is not None:
+            await cur.execute('''
+                            UPDATE categories
+                            SET is_archived = 0
+                            WHERE id = ?
+            ''', (archived_match[0],))
+            return 'restored'
 
         cursor = await cur.execute('''
                         INSERT INTO categories (user_id, name) 
@@ -436,19 +496,35 @@ async def add_user_category(telegram_id, name):
 
 ## for keyboard
 async def get_user_categories(telegram_id):
+    """Возвращает названия только активных категорий пользователя."""
     async with _get_cursor() as cur:
         cursor = await cur.execute('''
-                        SELECT name 
-                        FROM categories 
-                        WHERE user_id = (SELECT id 
-                                         FROM users 
-                                         WHERE telegram_id = ?)
+                        SELECT c.name
+                        FROM categories c
+                        JOIN users u ON u.id = c.user_id
+                        WHERE u.telegram_id = ? AND c.is_archived = 0
+                        ORDER BY c.id ASC
         ''', (telegram_id,))
 
         rows = await cursor.fetchall()
         row = [row[0] for row in rows]
 
         return row
+
+
+async def get_user_categories_with_ids(telegram_id: int) -> list[tuple[int, str]]:
+    """Возвращает пары (id, название) только активных категорий пользователя."""
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
+                        SELECT c.id, c.name
+                        FROM categories c
+                        JOIN users u ON u.id = c.user_id
+                        WHERE u.telegram_id = ? AND c.is_archived = 0
+                        ORDER BY c.id ASC
+        ''', (telegram_id,))
+
+        rows = await cursor.fetchall()
+        return [(row[0], row[1]) for row in rows]
 
 
 ## default categories
@@ -596,6 +672,69 @@ async def delete_category_limit(telegram_id: int, category_name: str) -> bool:
         return cursor.rowcount > 0
 
 
+async def archive_user_category(telegram_id: int, category_name: str) -> bool:
+    """
+    Мягко архивирует активную категорию пользователя.
+
+    Категория и все её траты остаются в базе, поэтому история, статистика и
+    графики продолжают их учитывать. Месячный лимит архивной категории
+    удаляется, чтобы не отображаться среди активных лимитов. Восстановить
+    категорию можно, снова добавив категорию с тем же названием.
+
+    Возвращает True, если активная категория была найдена и архивирована,
+    иначе False.
+    """
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
+                        SELECT c.id
+                        FROM categories c
+                        JOIN users u ON u.id = c.user_id
+                        WHERE u.telegram_id = ?
+                          AND c.name = ?
+                          AND c.is_archived = 0
+        ''', (telegram_id, category_name))
+        category_row = await cursor.fetchone()
+        if category_row is None:
+            return False
+
+        category_id = category_row[0]
+        await cur.execute('''
+                        UPDATE categories
+                        SET is_archived = 1
+                        WHERE user_id = (SELECT id FROM users WHERE telegram_id = ?)
+                          AND name = ?
+                          AND is_archived = 0
+        ''', (telegram_id, category_name))
+
+        # Архивная категория не должна висеть в активных лимитах.
+        await cur.execute('''
+                        DELETE FROM users_limits_categories
+                        WHERE user_id = (SELECT id FROM users WHERE telegram_id = ?)
+                          AND category_id = ?
+        ''', (telegram_id, category_id))
+        return True
+
+
+async def get_category_expenses_count(telegram_id: int, category_name: str) -> int:
+    """
+    Возвращает количество трат, привязанных к категории пользователя.
+
+    Учитываются и активные, и архивные категории: предупреждение перед
+    безвозвратным удалением должно показывать реальное число записей.
+    """
+    async with _get_cursor() as cur:
+        cursor = await cur.execute('''
+                        SELECT COUNT(e.id)
+                        FROM expenses e
+                        JOIN categories c
+                          ON c.id = e.category_id AND c.user_id = e.user_id
+                        JOIN users u ON u.id = c.user_id
+                        WHERE u.telegram_id = ? AND c.name = ?
+        ''', (telegram_id, category_name))
+        row = await cursor.fetchone()
+        return int(row[0]) if row is not None and row[0] is not None else 0
+
+
 async def get_limits_status(telegram_id: int) -> dict:
     """
     Возвращает статус месячных лимитов и расходов за текущий календарный месяц.
@@ -718,6 +857,9 @@ async def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | 
     """
     Возвращает подробную статистику за выбранный период.
     period: 'today', 'week', 'month', 'all'
+
+    Архивные категории специально не отфильтровываются: их траты остаются
+    частью истории, статистики и графиков.
     """
     async with _get_cursor() as cur:
         # Базовые условия
@@ -827,6 +969,7 @@ async def get_detailed_stats(telegram_id: int, period: str = 'month') -> dict | 
 
 ## chart
 async def get_expenses_for_chart(telegram_id):
+    """Возвращает суммы по категориям для графика, включая архивные."""
     async with _get_cursor() as cur:
         cursor = await cur.execute('''
                         SELECT c.name, 
@@ -845,6 +988,7 @@ async def get_expenses_for_chart(telegram_id):
 
 ## list
 async def get_list_expenses(telegram_id):
+    """Возвращает последние траты, включая траты архивных категорий."""
     async with _get_cursor() as cur:
         cursor = await cur.execute('''
                         SELECT * FROM (
@@ -876,6 +1020,8 @@ async def get_paginated_expenses(telegram_id: int, page: int = 1, per_page: int 
     :param per_page: Количество записей на странице
     :param period: 'all' или 'month'
     :return: Словарь с данными для пагинации и списком трат
+
+    Архивные категории не исключаются: пользователь видит всю историю.
     """
     async with _get_cursor() as cur:
         user_id = await _get_or_create_user(cur, telegram_id)
@@ -976,14 +1122,20 @@ async def delete_id_expense(telegram_id: int, expense_id: int) -> tuple[bool, fl
 
 
 async def delete_category_expenses(telegram_id, category):
-    """Удаляет категорию пользователя вместе с её тратами (баланс не меняется)."""
+    """
+    Безвозвратно удаляет категорию пользователя вместе с её тратами.
+
+    Траты удаляются каскадно через FOREIGN KEY ... ON DELETE CASCADE.
+    Баланс при массовом удалении не пересчитывается. Возвращает количество
+    удалённых строк категорий: 1 — категория найдена и удалена, 0 — не найдена.
+    """
     async with _get_cursor() as cur:
         cursor = await cur.execute('''
                         DELETE FROM categories 
                         WHERE user_id = (SELECT id 
                                          FROM users 
                                          WHERE telegram_id =?) 
-                        AND name =?
+                        AND name = ?
                             ''', (telegram_id, category))
         res = cursor.rowcount
 
